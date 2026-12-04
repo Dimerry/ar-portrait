@@ -292,7 +292,7 @@ docker compose up -d --build
 
 - `main`：稳定发布线，发布 tag 打在 main 上。**不接受直接提交或推送**；只通过合并验证过的 `experimental` 更新。
 - `experimental`：实验分支，所有代码改动先提交并推送到这里；可随时 rebase / force-push / reset，不保证稳定或数据兼容，不承接发布，验证后再合回 main。
-- 例外：README「已知问题」等文档更新可直接提交到 `main`（仅文档，不含代码）。
+- 例外：README 等文档更新可直接提交到 `main`（不含代码）。
 
 当前主线版本 `0.2.16`（`app/Cargo.toml` / `web/Cargo.toml`）；实验构建版本为 `0.2.17-exp<N>`（领先主线 `0.0.1`，`N` 从 1 开始）。
 
