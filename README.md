@@ -179,9 +179,25 @@ cd app && AR_DATA_DIR=./data cargo run
 ### 打印属性从打印机读取
 
 新建打印预览默认 **4×6、质量高、照片纸、无边距**；单张还支持「自定义边框」：
-底部白边加居中文字，可选 6 款中文开源字体（Noto Sans/Serif CJK、文泉驿正黑/微米黑、AR PL 明体/楷体）和 6~72pt 字号，打印时由 ffmpeg `drawtext` 渲染；预览文字也由服务端渲染成透明 PNG 叠加，浏览器不需要安装这些字体。
+底部白边加居中文字，可选 9 款可再分发字体（Gen 系列 5 款：源云明体/源流明体/源云圆体/源石黑体/源流圆体；有爱圆体 Nowar、思源宋体、Unifont、峨山碑体）和 6~72pt 字号，打印时由 ffmpeg `drawtext` 渲染；预览文字也由服务端渲染成透明 PNG 叠加，浏览器不需要安装这些字体。字体来源与许可见下节。
 手机照片的 EXIF Orientation 6/8 会按转正后的显示尺寸判断横竖，避免竖版照片被横置裁切。
 
+### 打印字体来源与许可
+
+打印边框的字体随镜像分发（容器内 `/app/fonts`），均可商用/再分发。来源、许可与完整声明见
+[`app/fonts/LICENSES.md`](app/fonts/LICENSES.md)（镜像内同一路径）。
+
+| 字体 | 来源 | 许可 | 说明 |
+|---|---|---|---|
+| 源云明体 GenYo（默认）、源流明体 GenRyu、源云圆体 GenWan、源石黑体 GenSeki、源流圆体 GenSen | ButTaiwan「源」系列（Source Han 衍生） | SIL OFL 1.1 | 已做常用字子集 |
+| 有爱圆体 Nowar Subset | Nowar / 有爱系列 | SIL OFL 1.1 | 子集版按 OFL 要求保留授权与改名说明 |
+| 思源宋体 Source Han Serif | 实际文件为 Debian `fonts-noto-cjk` 中的 `NotoSerifCJK-Regular.ttc` | SIL OFL 1.1 | 完整许可见镜像内 `NotoSerifCJK-LICENSE.txt` |
+| Unifont | GNU Unifont | GPLv2+（字体嵌入例外），另提供 OFL 1.1 双许可 | 按 OFL 分发并保留许可 |
+| 峨山碑体（完整版） | 猫啃网 · [字体页面](https://www.maoken.com/freefonts/21952.html) | 页面授权：个人/企业免费商用、允许嵌入 | 分发时保留授权说明 |
+
+- 字体只用于服务端渲染打印边框和预览 PNG，不下载到浏览器。
+- 只打包可再分发授权的字体；“个人免费、商用需授权”的字体不内置。新增或替换字体时，同步更新
+  `app/fonts/LICENSES.md`、本表与 [docs/19](docs/19-打印队列与联调.md)。
 
 打印预览会通过 `GET /api/v1/printers/{id}/capabilities` 读取 CUPS 为该打印机生成的 PPD，
 不再把纸张/质量选项写死：
@@ -320,9 +336,10 @@ docker compose up -d --build
 | [CUPS](https://github.com/OpenPrinting/cups) | 打印队列 | Apache-2.0 |
 | [tini](https://github.com/krallin/tini) | 容器 PID 1 | MIT |
 | [OpenCV.js](https://github.com/opencv/opencv) | 网页扫描的 ORB / 单应跟踪 | Apache-2.0 |
+| [打印边框字体](app/fonts/LICENSES.md)（Gen 系列、Nowar、Source Han Serif、Unifont、峨山碑体） | 打印边框文字 | SIL OFL 1.1、GPLv2+（字体例外）、免费商用授权 |
 
 ## 许可证
 
 本项目以 MIT 许可证开源，见 [LICENSE](LICENSE)。
 
-镜像内含 FFmpeg、libheif、CUPS 等第三方组件，分别遵循各自许可证（见上表）。
+镜像内含 FFmpeg、libheif、CUPS、打印字体等第三方组件，分别遵循各自许可证（见上表与 `app/fonts/LICENSES.md`）。
