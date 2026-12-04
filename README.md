@@ -239,10 +239,57 @@ IPP 的 `media-col-database` 也对 4×6 给出了四边 margin=0 的条目；�
 
 Android 客户端默认从 GitHub Releases 更新。自建迭代时：把 APK 放进 `$AR_DATA_DIR/releases`，以管理员身份调用 `POST /api/v1/app/releases` 登记版本，再让客户端用 `AR_UPDATE_FEED_URL=http://<host>:8090/api/app/latest` 构建；具体步骤见 [ar-portrait-Android README](https://github.com/Dimerry/ar-portrait-Android#发布与更新)。
 
+## 已知问题
+
+> 本节写在 `main` 上，说明**实验分支（`experimental`）已修复、但主线尚未包含**的问题，以及主线当前仍存在的已知限制。
+> 约定：代码改动一律先提交、推送到 `experimental` 并验证，`main` 只通过合并实验分支更新；
+> 实验分支每修好一个影响主线用户的问题，就立即在本节「实验分支已修复」补一行（问题、影响、修复对应的 `exp<N>` 构件或提交），
+> 随实验分支合入 `main` 后再移除。README 的本节是唯一允许直接提交到 `main` 的改动（仅文档，不含代码）。
+
+### 尚未修复 / 已知限制
+
+- **打印机型差异**：4×6 无边距、打印质量、纸张类型等 PPD 选项只在部分机型（如 Brother DCP-T425W）上实测；换机型需按实际驱动、纸张和边距调整，`raw` 后端只记录任务，不保证真正出纸。
+- **USB 打印机**：只支持网络打印机（IPP/Socket）；USB 打印机需先在网络侧转成 IPP/Socket，服务端不提供 USB 直通。
+- **浏览器扫描**：首次进入需加载约 11 MiB OpenCV.js（需 HTTPS 与相机权限）；低端机帧率与稳定性弱于原生客户端，大角度、强遮挡场景建议用 Android 客户端。
+- **TLS 与反向代理**：默认 HTTP `8090` + HTTPS `8091` 双监听、不发送 HSTS；反向代理、可信来源和分享 token 的安全边界需按实际部署收紧（见 `docs/` 中的威胁模型）。
+- **HEIC / 动态照片**：依赖镜像内 ffmpeg / libheif；异常或超大文件可能转码失败，接口会返回错误，不会静默丢数据。
+- **旧分享链接**：引入明文 token 之前创建的分享链接无法再次显示，只能删除后重建。
+
+### 实验分支已修复、主线尚未包含
+
+当前 `main` 与 `experimental` 的代码一致，暂无领先主线的修复。
+
+以后每修一项按下面格式追加，合入 `main` 后删除该行：
+
+| 问题 | 影响 | 修复（实验构件 / 提交） |
+|---|---|---|
+| <问题描述> | <触发条件 / 影响范围> | `0.2.16-exp<N>` / `<提交>` |
+
+### 想先试最新功能与修复？可以基于实验分支自行构建
+
+如果希望使用 `experimental` 上的最新功能与修复，并且**已备份全部数据**（`$AR_DATA_DIR` 下的数据库、`media`、`backups`，以及 `deploy.env`），可以自行构建和部署实验版；实验分支允许 rebase / force-push / reset，不保证稳定或数据兼容：
+
+```bash
+git clone https://github.com/Dimerry/ar-portrait.git
+cd ar-portrait
+git checkout experimental
+
+# 前端产物不入库，构建镜像前必须先构建
+bash scripts/fetch_opencv.sh
+bash scripts/build_web.sh
+
+cd app
+docker compose --env-file ../../deploy/deploy.env up -d --build
+```
+
+- 升级前先备份；回滚可用旧镜像 `ar-portrait:<version>-prev`。
+- 实验构件按 `exp<N>` 命名（当前 `0.2.16` 对应 `exp118`），仅供自建尝鲜，不承接正式发布。
+
 ## 分支与版本
 
-- `main`：稳定发布线，发布 tag 打在 main 上。
-- `experimental`：实验分支，从 main 同步创建；用于试验性改动，可随时 rebase / force-push / reset，不保证稳定或数据兼容，不承接发布，验证后再合回 main。
+- `main`：稳定发布线，发布 tag 打在 main 上。**不接受直接提交或推送**；只通过合并验证过的 `experimental` 更新。
+- `experimental`：实验分支，所有代码改动先提交并推送到这里；可随时 rebase / force-push / reset，不保证稳定或数据兼容，不承接发布，验证后再合回 main。
+- 例外：README「已知问题」等文档更新可直接提交到 `main`（仅文档，不含代码）。
 
 当前实验版本 `0.2.16`（`app/Cargo.toml` / `web/Cargo.toml`）。
 
