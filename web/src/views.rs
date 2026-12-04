@@ -596,23 +596,18 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
                                 }
                             }
                         }
-                        let original_name = up
-                            .original_name
-                            .clone()
-                            .unwrap_or_else(|| f.name());
-                        // 作品默认名与 Android 端一致：上传时间 yyyy-MM-dd HH:mm:ss（本地时区）。
-                        // 不再用原始文件名，避免两端（安卓拍摄/相册上传 vs 网页上传）命名不一致；
-                        // 用户可在作品详情里重命名。
-                        let title = now_title();
+                        // 作品默认名由服务端按「图片创建时间」生成：优先原图 EXIF 拍摄时间，
+                        // 没有 EXIF 时用浏览器给出的文件创建/修改时间。这里只上报时间，
+                        // 不再自己拼标题，保证 Web 与 Android 的命名规则完全一致。
+                        let taken_at = local_rfc3339(f.last_modified());
                         let video_cleanup = video_name.clone();
                         let req = CreateItemReq {
-                            title: Some(title),
+                            title: None,
                             note: None,
                             image_name: up.file_name.clone(),
                             video_name,
-                            taken_at: None,
+                            taken_at: Some(taken_at),
                             sha256: up.sha256.clone(),
-                            original_name: Some(original_name),
                         };
                         if ctx.auth_epoch.get() != epoch {
                             break;
@@ -2420,18 +2415,29 @@ fn per_photo_text(total: usize, n: usize) -> String {
     }
 }
 
-/// 作品默认名：上传时间 yyyy-MM-dd HH:mm:ss（浏览器本地时区）。
-/// 与 Android 端 `Backend.defaultTitle()` 保持一致，两端新建作品的命名方式相同。
-pub fn now_title() -> String {
-    let d = js_sys::Date::new_0();
+/// 把浏览器的毫秒时间戳格式化成带本地时区偏移的 RFC3339，
+/// 例如 `2026-05-06T22:27:50+08:00`。服务端用它生成「图片创建时间」标题。
+pub fn local_rfc3339(ms: f64) -> String {
+    let ms = if ms.is_finite() && ms > 0.0 {
+        ms
+    } else {
+        js_sys::Date::now()
+    };
+    let d = js_sys::Date::new(&JsValue::from_f64(ms));
+    // get_timezone_offset 是「本地比 UTC 慢多少分钟」，UTC+8 返回 -480。
+    let tz = d.get_timezone_offset();
+    let (sign, abs) = if tz <= 0.0 { ('+', -tz) } else { ('-', tz) };
     format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{}{:02}:{:02}",
         d.get_full_year(),
         d.get_month() + 1,
         d.get_date(),
         d.get_hours(),
         d.get_minutes(),
-        d.get_seconds()
+        d.get_seconds(),
+        sign,
+        (abs / 60.0) as u32,
+        (abs % 60.0) as u32
     )
 }
 

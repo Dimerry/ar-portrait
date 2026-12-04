@@ -97,8 +97,6 @@ pub struct Stats {
 pub struct UploadResp {
     pub file_name: String,
     #[serde(default)]
-    pub original_name: Option<String>,
-    #[serde(default)]
     pub sha256: Option<String>,
     /// 动态照片（HEIC/JPEG 内嵌 MP4）由服务端抽出的视频文件名
     #[serde(default)]
@@ -116,8 +114,6 @@ pub struct CreateItemReq {
     pub taken_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub original_name: Option<String>,
 }
 
 /// 每张源照片的打印微调（旋转 / 缩放 / 平移）；同一张照片的多个副本共用。

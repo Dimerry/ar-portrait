@@ -210,9 +210,6 @@ pub struct CreateReq {
     pub width: Option<i64>,
     pub height: Option<i64>,
     pub sha256: Option<String>,
-    /// 上传时的原始文件名，用于没有显式 title 的客户端生成可读标题
-    #[serde(default)]
-    pub original_name: Option<String>,
 }
 
 async fn media_meta(st: &AppState, name: &str) -> ApiResult<(u64, String)> {
@@ -233,6 +230,23 @@ async fn media_meta(st: &AppState, name: &str) -> ApiResult<(u64, String)> {
             .unwrap_or("")
             .to_string(),
     ))
+}
+
+/// 读取图片头部的 EXIF 拍摄时间（`yyyy-MM-dd HH:mm:ss`）。
+/// 只读前 1 MiB：JPEG 的 APP1 段都在文件开头，不需要整张大图。
+async fn exif_created_title(path: &std::path::Path) -> Option<String> {
+    use tokio::io::AsyncReadExt;
+    let f = tokio::fs::File::open(path).await.ok()?;
+    let mut buf = Vec::with_capacity(256 * 1024);
+    f.take(1024 * 1024).read_to_end(&mut buf).await.ok()?;
+    crate::exif::datetime(&buf)
+}
+
+/// 客户端上报的图片创建时间（RFC3339，带本地时区偏移）→ 作品默认名。
+fn title_from_taken_at(s: &str) -> Option<String> {
+    chrono::DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string())
 }
 
 pub async fn create(
@@ -334,21 +348,13 @@ pub async fn create(
     let image_width = probe.width.or(req.width);
     let image_height = probe.height.or(req.height);
 
-    let fallback_title = req
-        .original_name
-        .as_deref()
-        .map(|n| {
-            std::path::Path::new(n)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .trim()
-                .chars()
-                .take(120)
-                .collect::<String>()
-        })
-        .filter(|s| !s.is_empty())
-        // 没有原始文件名时不要再叫“AR 记录”，只保留时间，用户要求去掉这个自动名。
+    // 默认名 = 图片创建时间。优先服务端从原图 EXIF 读到的拍摄时间；其次用
+    // 客户端上报的 takenAt（Android 的 HEIC 会先在本地转成 JPEG，EXIF 会丢，
+    // 所以客户端要先把拍摄时间读出来）；最后才退回上传时间。
+    // APK 与 Web 都只负责上报时间，命名完全由服务端生成，规则只有一份。
+    let exif_title = exif_created_title(&image_path).await;
+    let fallback_title = exif_title
+        .or_else(|| req.taken_at.as_deref().and_then(title_from_taken_at))
         .unwrap_or_else(|| ts[..19].replace('T', " "));
     let title = req
         .title
