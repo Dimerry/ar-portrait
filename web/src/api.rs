@@ -96,6 +96,10 @@ pub async fn post<B: Serialize, T: DeserializeOwned>(path: &str, body: &B) -> Re
     send_json("POST", path, body).await
 }
 
+pub async fn patch<B: Serialize, T: DeserializeOwned>(path: &str, body: &B) -> Result<T, ApiError> {
+    send_json("PATCH", path, body).await
+}
+
 pub async fn post_empty<T: DeserializeOwned>(path: &str) -> Result<T, ApiError> {
     send_json("POST", path, &serde_json::json!({})).await
 }

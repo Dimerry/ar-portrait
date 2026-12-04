@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: ar-portrait:0.2.16-exp118
+    image: ar-portrait:0.2.17-exp1
     container_name: ar-portrait
     restart: unless-stopped
     # 以 root 运行，避免宿主机数据目录属主与镜像内用户（uid 10001）不一致

@@ -600,13 +600,10 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
                             .original_name
                             .clone()
                             .unwrap_or_else(|| f.name());
-                        // 取文件名再去扩展名；原来的 rsplit('.').next() 取到的是 "jpg"/"HEIC"。
-                        let base = original_name.rsplit('/').next().unwrap_or("作品");
-                        let title = base
-                            .rsplit_once('.')
-                            .map(|(stem, _)| stem)
-                            .unwrap_or(base)
-                            .to_string();
+                        // 作品默认名与 Android 端一致：上传时间 yyyy-MM-dd HH:mm:ss（本地时区）。
+                        // 不再用原始文件名，避免两端（安卓拍摄/相册上传 vs 网页上传）命名不一致；
+                        // 用户可在作品详情里重命名。
+                        let title = now_title();
                         let video_cleanup = video_name.clone();
                         let req = CreateItemReq {
                             title: Some(title),
@@ -2183,6 +2180,37 @@ fn Detail(ctx: Ctx, dialog: RwSignal<Option<PrintDraft>>) -> impl IntoView {
                 });
             };
 
+            // 重命名：与 Android 端作品详情里的「重命名」对应，改的是同一个 title 字段。
+            let id_rename = it.id.clone();
+            let current_title = it.display_title();
+            let do_rename = move |_| {
+                let id = id_rename.clone();
+                let msg = format!("新的作品名称（当前：{current_title}）");
+                let Some(input) = window().prompt_with_message(&msg).ok().flatten() else {
+                    return;
+                };
+                let name = input.trim().to_string();
+                if name.is_empty() {
+                    toast(ctx, "名称不能为空");
+                    return;
+                }
+                if name.chars().count() > 120 {
+                    toast(ctx, "名称最多 120 字");
+                    return;
+                }
+                spawn_local(async move {
+                    let body = serde_json::json!({ "title": name });
+                    match api::patch::<_, Item>(&format!("/api/v1/items/{id}"), &body).await {
+                        Ok(d) => {
+                            toast(ctx, "已重命名");
+                            ctx.detail.set(Some(d));
+                            load(ctx).await;
+                        }
+                        Err(e) => fail(ctx, e),
+                    }
+                });
+            };
+
             let del = move |_| {
                 let id = id_del.clone();
                 spawn_local(async move {
@@ -2300,6 +2328,7 @@ fn Detail(ctx: Ctx, dialog: RwSignal<Option<PrintDraft>>) -> impl IntoView {
                                     {video_file.as_ref().map(|v| view! {
                                         <a class="btn" href=format!("/f/{v}") download="">"下载视频"</a>
                                     })}
+                                    {(!trashed).then(|| view! { <button class="btn" on:click=do_rename>"重命名"</button> })}
                                     {(!trashed).then(|| view! { <button class="btn" on:click=do_share>"分享"</button> })}
                                     {(!trashed).then(|| view! {
                                         <button class="btn"
@@ -2389,6 +2418,21 @@ fn per_photo_text(total: usize, n: usize) -> String {
     } else {
         format!("平均每张 {base}~{} 张（{rem} 张照片多 1 份）", base + 1)
     }
+}
+
+/// 作品默认名：上传时间 yyyy-MM-dd HH:mm:ss（浏览器本地时区）。
+/// 与 Android 端 `Backend.defaultTitle()` 保持一致，两端新建作品的命名方式相同。
+pub fn now_title() -> String {
+    let d = js_sys::Date::new_0();
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        d.get_full_year(),
+        d.get_month() + 1,
+        d.get_date(),
+        d.get_hours(),
+        d.get_minutes(),
+        d.get_seconds()
+    )
 }
 
 pub fn fmt_date(s: &str) -> String {
