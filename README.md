@@ -253,7 +253,6 @@ Android 客户端默认从 GitHub Releases 更新。自建迭代时：把 APK �
 - **浏览器扫描**：首次进入需加载约 11 MiB OpenCV.js（需 HTTPS 与相机权限）；低端机帧率与稳定性弱于原生客户端，大角度、强遮挡场景建议用 Android 客户端。
 - **TLS 与反向代理**：默认 HTTP `8090` + HTTPS `8091` 双监听、不发送 HSTS；反向代理、可信来源和分享 token 的安全边界需按实际部署收紧（见 `docs/` 中的威胁模型）。
 - **HEIC / 动态照片**：依赖镜像内 ffmpeg / libheif；异常或超大文件可能转码失败，接口会返回错误，不会静默丢数据。
-- **旧分享链接**：引入明文 token 之前创建的分享链接无法再次显示，只能删除后重建。
 
 ### 实验分支已修复、主线尚未包含
 
@@ -290,11 +289,10 @@ docker compose up -d --build
 
 ## 分支与版本
 
-- `main`：稳定发布线，发布 tag 打在 main 上。**不接受直接提交或推送**；只通过合并验证过的 `experimental` 更新。
-- `experimental`：实验分支，所有代码改动先提交并推送到这里；可随时 rebase / force-push / reset，不保证稳定或数据兼容，不承接发布，验证后再合回 main。
-- 例外：README 等文档更新可直接提交到 `main`（不含代码）。
+- `main`：稳定发布线，发布 tag 打在 main 上。**不接受直接提交或推送**；只通过合并验证过的 `experimental` 更新。README 等文档更新可直接提交到 `main`（不含代码）。
+- `experimental`：实验分支，所有代码改动先提交并推送到这里；可随时 rebase / force-push / reset，不保证稳定或数据兼容，不承接发布，验证后再合回 main。**功能改动提交到这里**
 
-当前主线版本 `0.2.16`（`app/Cargo.toml` / `web/Cargo.toml`）；实验构建版本为 `0.2.17-exp<N>`（领先主线 `0.0.1`，`N` 从 1 开始）。
+当前主线版本 `0.2.16`（`app/Cargo.toml` / `web/Cargo.toml`）；实验构建版本为 `0.2.17-exp<N>`。
 
 ## 发布与镜像
 
