@@ -267,7 +267,7 @@ Android 客户端默认从 GitHub Releases 更新。自建迭代时：把 APK �
 
 ### 想先试最新功能与修复？可以基于实验分支自行构建
 
-如果希望使用 `experimental` 上的最新功能与修复，并且**已备份全部数据**（`$AR_DATA_DIR` 下的数据库、`media`、`backups`，以及 `deploy.env`），可以自行构建和部署实验版；实验分支允许 rebase / force-push / reset，不保证稳定或数据兼容：
+如果希望使用 `experimental` 上的最新功能与修复，并且**已备份全部数据**（`$AR_DATA_DIR` 下的数据库、`media`、`backups`，以及 compose / `.env` 配置），可以自行构建和部署实验版；实验分支允许 rebase / force-push / reset，不保证稳定或数据兼容：
 
 ```bash
 git clone https://github.com/Dimerry/ar-portrait.git
@@ -279,10 +279,13 @@ bash scripts/fetch_opencv.sh
 bash scripts/build_web.sh
 
 cd app
-docker compose --env-file ../../deploy/deploy.env up -d --build
+# 按实际环境修改数据目录与对外地址
+AR_DATA_HOST=/srv/ar-portrait/data \
+AR_PUBLIC_URL=http://localhost:8090 \
+docker compose up -d --build
 ```
 
-- 升级前先备份；回滚可用旧镜像 `ar-portrait:<version>-prev`。
+- 升级前先备份；回滚可用旧镜像（重建前的镜像 tag 保留为 `ar-portrait:<version>-prev` 或自行 `docker tag`）。
 - 实验构件按 `exp<N>` 命名（当前 `0.2.16` 对应 `exp118`），仅供自建尝鲜，不承接正式发布。
 
 ## 分支与版本
