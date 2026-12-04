@@ -1,0 +1,280 @@
+# AR Portrait
+
+把纸质照片变成动态影像的家庭 AR 相册。上传照片与视频，排版打印成 4×6 实体照片，用设备端客户端（如 ar-portrait-Android）对准照片即可看到照片「活」起来。
+
+服务端是单个 Rust 二进制：axum 提供 API，Leptos（CSR/WASM）提供 Web 界面，SQLite 存元数据，Docker 单容器交付。
+
+## 相关项目
+
+本仓库是服务端 + Web 管理端，覆盖账号、作品、媒体、打印、家庭、分享与客户端分发。Web 端内置全屏扫描：浏览器摄像头采集 → OpenCV.js ORB 单应跟踪 → 把关联视频原位贴到实体照片上；iOS/Android 浏览器可用，首次扫描需加载约 11 MiB 的 OpenCV.js。设备端客户端仍提供更稳的连续跟踪与性能，本服务通过 `/api/v1`、`/api/app/*` 把素材、匹配与分发能力开放给包括 ar-portrait-Android 在内的任何客户端。
+
+- [ar-portrait-Android](https://github.com/Dimerry/ar-portrait-Android)：原生 Android 客户端。`main` 主线连接本服务后获得完整功能（云端素材库、家庭、回收站、打印、本地 ORB 识别）；`offline` 分支是纯本地版本，不依赖本服务。
+
+两个仓库独立开发、独立发版，代码不混放：本仓库不含 Android 客户端代码，Android 仓库也不含本服务端与 Web 前端；Web 前端只在 `web/`，不是 Android 项目的一部分。
+
+---
+
+## 功能
+
+| 模块 | 能力 |
+|---|---|
+| 账号 | 首次启动自动创建管理员；Argon2id 口令哈希；Cookie / Bearer 双通道会话；CSRF 双提交校验；登录限速；改密踢出其它会话 |
+| 作品 | 记录增删改查、分页检索、状态筛选、软删除与回收站恢复、容量统计 |
+| 媒体 | 流式上传（不整包进内存）、magic bytes 校验真实类型、HTTP Range 断点读取；**HEIC 入库即转 JPEG**（libheif `heif-convert`）；**动态照片自动拆成照片+视频**（抽出内嵌 MP4，见 `docs/20`）；视频转 H.264（ffmpeg）；上传文件按 `uploads` 表记录归属，建条目/补挂视频只能引用本人上传的文件（旧数据按作品 owner 回填） |
+| 打印 | 4×6 单片打印、2～9 张拼版；按打印机记录自动建 CUPS 队列（内置 cupsd 或外部 CUPS）；连接时读取 IPP 型号/状态；按 IPP/Socket 走网络，USB 打印机需先在网络侧转成 IPP/Socket；失败重试、打印记录留档 |
+| 打印版式 | 目标图版式生成（含标题与识别图），支持单片与拼版两种出图 |
+| AR 播放 | 浏览器端原生 JS 播放页，支持手势与陀螺仪视差；分享页可免登录查看目标图 |
+| 家庭 | 家庭组共享作品，按成员权限隔离 |
+| 分享 | 生成带时效的分享链接与二维码，对外地址由 `AR_PUBLIC_URL` 决定 |
+| 目标识别 | 浏览器 OpenCV.js ORB / 原生客户端本地特征匹配；不依赖外部模型 |
+| 客户端分发 | App 版本与最低版本管控，`/api/app/latest` 与 `/api/app/download/{name}` 提供客户端下载（Android 客户端自 1.0.50 起默认改用 GitHub Releases；自建迭代可让客户端指向 `/api/app/latest`，见 Android README） |
+| 运维 | `/healthz` 存活、`/readyz` 就绪（数据库与目录检查）、存储用量、衍生缓存清理、残留任务巡检回收 |
+| 部署 | 默认 HTTP `8090`；上传证书后同时监听 HTTPS `8091`，也可继续由反向代理终结 TLS；见「系统 → 网络与 HTTPS」 |
+
+> 打印链路已在实际打印机上验证基本出纸。不同机型的 PPD/驱动、纸张规格和边距仍需按实际设备微调：无 AirPrint 的机型请优先用正确的 `driver`（PPD），`raw` 只适合自己认识 PDF 的机型。
+
+## 技术架构
+
+```
+                 ┌──────────────────────────── ar-portrait (容器, :8090) ────────────────────────────┐
+  浏览器 / App →  │ axum 路由层  /api/v1/*   /f/*   /next/*   /                      │
+                 │      │                                                              │
+                 │      ├─ auth   会话 / CSRF / 限速                                     │
+                 │      ├─ items  作品与回收站         ┌─ SQLite (WAL, ar-portrait.db) │
+                 │      ├─ media  流式上传 / Range 读   │                              │
+                 │      ├─ print  队列 / 拼版 / CUPS    └─ media 目录（原图、衍生图、视频）│
+                 │      └─ static Leptos CSR 产物 + AR 播放页（原生 JS）                    │
+                 └──────────────────────────────────────────────────────────────────────────┘
+```
+
+- 后端：Rust 2021 / axum 0.8 / tokio / sqlx 0.8（SQLite, WAL）
+- 前端：Leptos 0.7 CSR + WASM，gloo-net 调 API，产物由 `wasm-bindgen` 生成
+- 媒体：ffmpeg（视频转码与抽帧）、libheif（HEIC）
+- 交付：多阶段 Docker 构建，运行时 Debian slim + tini，非 root 用户
+
+## 目录结构
+
+```
+.
+├── app/                 后端服务
+│   ├── src/
+│   │   ├── main.rs      启动、路由装配、AppState
+│   │   ├── config.rs    环境变量配置
+│   │   ├── db.rs        连接池与库文件接管
+│   │   ├── auth.rs      口令、会话、CSRF
+│   │   ├── transcode.rs 转码与任务回收
+│   │   └── routes/      各业务路由（items/media/print/printers/families/share/ai/system/app/web/health）
+│   ├── migrations/      SQLx 迁移脚本（按序执行，启动时自动跑）
+│   ├── static/          AR 播放页、分享页、前端 dist（构建生成，不入库）
+│   ├── Dockerfile
+│   └── docker-compose.yml
+├── web/                 Leptos 前端源码（CSR）
+├── scripts/
+│   ├── build_web.sh     构建前端并落到 app/static/web/dist
+│   ├── fetch_opencv.sh  下载网页扫描跟踪用的 OpenCV.js
+│   └── migrate_legacy.py 历史数据导入工具
+├── deploy/              拉取镜像的 compose 模板与 .env 示例
+├── docs/                设计与运维文档
+└── mockups/             UI 方案与预览图
+```
+
+## 快速开始
+
+镜像发布在 GHCR（`linux/amd64`）：
+
+```bash
+# 1. 拉镜像并启动
+cd deploy
+cp .env.example .env
+# 编辑 .env，至少把 AR_PUBLIC_URL 改成客户端可访问的地址
+docker compose up -d
+
+# 2. 首次启动
+docker logs ar-portrait | grep -i admin   # 密码写入 /data/initial-admin-password（0600），或显式指定 AR_ADMIN_PASSWORD
+```
+
+访问 `http://<host>:8090`，用管理员账号登录。
+
+### 网页全屏扫描
+
+- 相册、回收站等页面右上角都有「扫描」入口；进入后使用浏览器摄像头。
+- 进入扫描后会把当前用户可见的全部带视频作品预载进本地 ORB 队列，每个目标做多尺度 ORB + 单应验证，选内点最多的目标。
+- 选中带视频的作品后，浏览器用 OpenCV.js 的 ORB + RANSAC 单应跟踪实体照片，并把关联视频按透视原位贴回照片区域；没有关联视频时只在底部显示识别信息。
+- 摄像头请求 1920×1080@30，实际分辨率以设备和浏览器协商结果为准。默认只显示摄像头与 AR 视频覆盖；**长按画面**显示控制层，**再长按**隐藏控制层；退出用右上角 `×` 或浏览器返回。控制层含闪光灯、静音、关闭：闪光灯默认关闭，点击常亮（需设备支持）；覆盖视频默认静音，可点击切换。首次扫描会懒加载约 11 MiB 的 OpenCV.js，需要 HTTPS 并允许相机权限（`localhost` 除外）。
+- 网页端跟踪运行在手机浏览器里，性能与稳定性弱于原生 Android 客户端；对角度变化很大、遮挡严重的画面，建议仍用客户端。
+- 网络与证书：Web「系统 → 网络与 HTTPS」可上传 PEM 证书链和私钥。默认 HTTP `8090`、HTTPS `8091` 双监听；上传后需重启容器才会在 8091 监听 HTTPS，8090 仍保留 HTTP。修改端口需同步调整 compose 的端口映射。内置双监听不发送 HSTS，避免 HSTS 把 `http://host:8090` 升级到不存在的 HTTPS 8090。
+
+### 从源码构建
+
+前端产物不入库（体积大、可复现），`docker build` 前要先准备好：
+
+```bash
+bash scripts/fetch_opencv.sh   # 下载 web/vendor/opencv.js（网页扫描跟踪用，约 11 MiB）
+bash scripts/build_web.sh      # Leptos → WASM，生成 app/static/web/dist（会带上 scan.js / opencv.js）
+cd app
+AR_DATA_HOST=/srv/ar-portrait/data \
+AR_PUBLIC_URL=http://localhost:8090 \
+docker compose up -d --build
+```
+
+缺前端产物时 `Dockerfile` 会在构建阶段直接报错，不会打出空壳镜像。CI 打 tag 时自动执行 OpenCV.js 下载与前端构建。
+
+### 本地开发
+
+```bash
+# 前端（网页扫描需要 OpenCV.js）
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130
+bash scripts/fetch_opencv.sh
+bash scripts/build_web.sh
+
+# 后端
+cd app && AR_DATA_DIR=./data cargo run
+```
+
+## 配置
+
+全部通过环境变量注入，前缀 `AR_`。
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `AR_PORT` | `8090` | HTTP 监听端口 |
+| `AR_TLS_PORT` | `8091` | HTTPS 监听端口（证书/私钥都存在时启用） |
+| `AR_TLS_CERT` | `<数据目录>/tls/cert.pem` | 证书链路径；Web 系统页上传后写入这里 |
+| `AR_TLS_KEY` | `<数据目录>/tls/key.pem` | 私钥路径；Web 系统页上传后写入这里 |
+| `AR_TLS_REDIRECT_PORT` | 空 | 可选：额外监听一个明文端口并 308 跳到 HTTPS；默认不启用 |
+| `AR_DATA_DIR` | `/data` | 数据根目录（库、媒体、备份、临时文件） |
+| `AR_PUBLIC_URL` | `http://127.0.0.1:<port>` | 对外基址，用于分享链接、二维码、APK 下载 |
+| `AR_TRUST_PROXY` | `false` | 信任反向代理的转发头取真实 IP |
+| `AR_SESSION_DAYS` | `30` | 会话有效期（天） |
+| `AR_ADMIN_PASSWORD` | 随机 | 首次启动创建管理员的初始口令 |
+| `AR_MAX_UPLOAD_MB` | `1024` | 单文件上传上限 |
+| `AR_TRANSCODE_CONCURRENCY` | `4` | 转码 worker 数；每个 worker 同一时间跑一个 ffmpeg 任务，4K 转码单任务可能占用 1GB+ 内存 |
+| `AR_PRINT_BACKEND` | `cups` | `cups` / `ipp` / `raw` |
+| `AR_PRINTER_HOST` | 空 | 可选兜底：未在 Web 里添加打印机时使用的 `IP` 或 `IP:port`；留空则完全按 Web 里的打印机记录派发 |
+| `AR_PRINT_MEDIA_DEFAULT` | `4x6` | 默认相纸规格（Web「打印与保留」里也可改，保存后优先） |
+| `AR_PRINT_PPD_MODEL` | 空 | 建 CUPS 队列时的 PPD/驱动型号（`lpadmin -m`）；空则 IPP 自动用 `everywhere`，raw 队列用 `raw` |
+| `AR_PRINT_TIMEOUT_MIN` | `15` | 「打印中」超过多少分钟仍未完成就取消 CUPS 作业并标失败 |
+| `CUPS_SERVER` | 空 | 填 `host:631` 使用外部 CUPS；留空则用容器内 cupsd |
+| `AR_DB_POOL` | `24` | SQLite 连接池上限；连接会占内存 |
+| `AR_DB_CACHE_MB` | `64` | SQLite 每连接页缓存（计入进程 RSS）；默认已按小内存收紧 |
+| `AR_LOG_FORMAT` | `json` | `json` / `text` |
+| `AR_WEB_DIST` | `/app/static/web/dist` | 前端产物目录 |
+
+### 小内存机器怎么调
+
+`AR_TRANSCODE_CONCURRENCY` 按内存下调；`AR_DB_POOL` / `AR_DB_CACHE_MB` 也建议同步收紧：
+
+| 内存 | `AR_TRANSCODE_CONCURRENCY` | `AR_DB_POOL` |
+|---|---|---|
+| 2 GB | `1`（不建议跑视频转码） | `4` |
+| 4 GB | `1~2` | `6~8` |
+| 8 GB | `2` | `12` |
+| 16 GB+ | `4`（默认） | `24`（默认） |
+
+- `AR_TRANSCODE_CONCURRENCY` 是**同时运行的转码 worker 数**，不是队列长度；调小后多余任务会在 `jobs` 表里排队，不会丢。
+- `AR_DB_CACHE_MB` 是**单个 SQLite 连接的上限**（`cache_size`），不是全池总量；默认 64，低内存建议 32~64。
+- 在 `deploy.env` 或 compose 环境里设置这些变量即可；`app/docker-compose.yml` 已改成 `${VAR:-默认值}`，不需要改镜像。
+
+### 打印属性从打印机读取
+
+新建打印预览默认 **4×6、质量高、照片纸、无边距**；单张还支持「自定义边框」：
+底部白边加居中文字，可选 6 款中文开源字体（Noto Sans/Serif CJK、文泉驿正黑/微米黑、AR PL 明体/楷体）和 6~72pt 字号，打印时由 ffmpeg `drawtext` 渲染；预览文字也由服务端渲染成透明 PNG 叠加，浏览器不需要安装这些字体。
+手机照片的 EXIF Orientation 6/8 会按转正后的显示尺寸判断横竖，避免竖版照片被横置裁切。
+
+
+打印预览会通过 `GET /api/v1/printers/{id}/capabilities` 读取 CUPS 为该打印机生成的 PPD，
+不再把纸张/质量选项写死：
+
+- **无边距**：如果 PPD 有 `4x6.Borderless` / `A4.Borderless` 等选项，页边距选「无边距」时
+  发送 `lp -o media=4x6.Borderless`；没有对应选项时页面会提示该纸张不支持无边距，实际会保留边距。
+- **打印质量**：`cupsPrintQuality=Draft|Normal|High`。
+- **颜色**：`ColorModel=Gray`（黑白）或默认 RGB。
+- **纸张类型**：`MediaType=PhotographicGlossy|StationeryInkjet|...`。
+- **打印默认值**：「打印队列 → 默认设置」可保存默认纸张、页边距、打印质量、色彩和纸张类型；相册的单张、拼版、证件照三类预览都会带入（证件照纸张固定 4×6），预览里的临时修改优先于队列默认值。
+
+Brother DCP-T425W 的 PPD 实测有 `4x6.Borderless`、`A4.Borderless`、`5x7.Borderless`、`A6.Borderless`，
+IPP 的 `media-col-database` 也对 4×6 给出了四边 margin=0 的条目；选无边距时会走 `.Borderless` 选项。
+如果换到不支持无边距的打印机，页面会明确提示，不会假装无边距。
+
+### USB 打印机：先在网络侧转成 IPP/Socket，不要直通给本容器
+
+本服务只认网络地址（`IP:port` + IPP/Socket），**不提供 USB 直通、也不识别 `usb://` 设备 URI**。
+把 `/dev/usb/lp0` 映射进容器会和宿主机 CUPS、`brltty`、`usblp` 抢设备，容器重建后设备号还会变，
+问题远比收益多。推荐先让 USB 口在网络上可用，再当普通网络打印机接入：
+
+- **printer-ipp 之类的容器/打印服务器**（推荐，已实机验证）：USB 打印机接在另一台机器或 NAS 上，
+  由它把设备暴露成 IPP/Socket 服务；本服务在「打印机 → 手动连接」里填它的 `IP`、
+  端口 `631`（IPP）或 `9100`（Socket）即可。
+- **带 USB 口的 OpenWrt 路由器**：装 `kmod-usb-printer` + `p910nd`，按 `IP:9100` 接入。
+- **宿主机 CUPS**：宿主机添加 USB 打印机并共享，本服务用 `CUPS_SERVER=<宿主机IP>:631`，
+  或直接填 `ipp://<宿主机IP>:631/printers/<队列名>` 接入。
+
+这样设备只被网络侧那一台独占，本容器只走网络，换机/迁移也不用重新 attach USB。
+
+## 数据与备份
+
+- 数据库：`$AR_DATA_DIR/ar-portrait.db`（WAL 模式，另有 `-wal` / `-shm` 边车文件）
+- 媒体：`$AR_DATA_DIR/media`，按哈希命名，原始文件与衍生图分离
+- 备份：`$AR_DATA_DIR/backups`，管理接口生成的库快照为 `ar-portrait-<时间戳>.db`
+- 若数据目录内存在历史命名的库文件，启动时会自动接管为新库名，无需手工搬迁
+
+## API 概览
+
+前缀 `/api/v1`，写操作需带 `X-CSRF-Token`。
+
+| 分组 | 端点 |
+|---|---|
+| 认证 | `POST /auth/login`、`POST /auth/logout`、`GET /auth/me`、`POST /auth/password` |
+| 作品 | `GET/POST /items`、`GET/PATCH/DELETE /items/{id}`、`POST /items/{id}/restore`、`GET /items/stats` |
+| 媒体 | `POST /media?name=`、`DELETE /media/{name}`（删未引用的孤儿上传）、`GET /f/{name}`（支持 Range） |
+| 打印 | `GET /api/v1/printers`、`POST /api/v1/printers/probe-all`、`POST /api/v1/printers/connect`、`PATCH/DELETE /api/v1/printers/{id}`、`POST /api/v1/printers/scan`、`POST /api/v1/printers/{id}/probe`、`POST /api/v1/items/{id}/print`、`GET/DELETE /api/v1/print-jobs`（DELETE 清空已结束记录）、`POST /api/v1/print-jobs/{id}/{cancel,retry,release}` |
+| 家庭 | `GET/POST /families`、`POST /families/{id}/members` |
+| 分享 | `POST /share`、`GET /share/{token}` |
+| 系统 | `GET /system/stats`、`POST /system/cleanup`、`POST /system/backup` |
+| 客户端 | `GET /api/app/latest`、`GET /api/app/download/{name}` |
+| 探针 | `GET /healthz`、`GET /readyz` |
+
+### 客户端分发
+
+Android 客户端默认从 GitHub Releases 更新。自建迭代时：把 APK 放进 `$AR_DATA_DIR/releases`，以管理员身份调用 `POST /api/v1/app/releases` 登记版本，再让客户端用 `AR_UPDATE_FEED_URL=http://<host>:8090/api/app/latest` 构建；具体步骤见 [ar-portrait-Android README](https://github.com/Dimerry/ar-portrait-Android#发布与更新)。
+
+## 分支与版本
+
+- `main`：稳定发布线，发布 tag 打在 main 上。
+- `experimental`：实验分支，从 main 同步创建；用于试验性改动，可随时 rebase / force-push / reset，不保证稳定或数据兼容，不承接发布，验证后再合回 main。
+
+当前实验版本 `0.2.16`（`app/Cargo.toml` / `web/Cargo.toml`）。
+
+## 发布与镜像
+
+- 镜像：`ghcr.io/dimerry/ar-portrait`。推送 `v*` tag 后由 GitHub Actions 构建并推送，当前实验镜像 `0.2.16`，仅 `linux/amd64`。
+- 发布物：GitHub Release 记录镜像坐标与升级/备份说明，见 [Releases](https://github.com/Dimerry/ar-portrait/releases)。
+- CUPS、ffmpeg、libheif 已包含在镜像内。
+
+## 开源项目与参考
+
+本项目构建于以下开源软件之上，遵循各自许可证：
+
+| 项目 | 用途 | 许可证 |
+|---|---|---|
+| [axum](https://github.com/tokio-rs/axum) | HTTP 框架与路由 | MIT |
+| [tokio](https://github.com/tokio-rs/tokio) | 异步运行时 | MIT |
+| [tower-http](https://github.com/tower-rs/tower-http) | 中间件（gzip、追踪、限流） | MIT |
+| [sqlx](https://github.com/launchbadge/sqlx) | SQLite 访问与迁移 | MIT / Apache-2.0 |
+| [Leptos](https://github.com/leptos-rs/leptos) | 前端框架（CSR） | MIT |
+| [wasm-bindgen](https://github.com/rustwasm/wasm-bindgen) | Rust ↔ JS 绑定 | MIT / Apache-2.0 |
+| [gloo-net](https://github.com/rustwasm/gloo) | 浏览器 fetch 封装 | MIT / Apache-2.0 |
+| [image-rs](https://github.com/image-rs/image) | 图像解码与缩放 | MIT / Apache-2.0 |
+| [argon2](https://github.com/RustCrypto/password-hashes) / [scrypt](https://github.com/RustCrypto/password-hashes) | 口令哈希 | MIT / Apache-2.0 |
+| [FFmpeg](https://ffmpeg.org/) | 视频转码与抽帧 | LGPL-2.1+（依构建选项） |
+| [libheif](https://github.com/strukturag/libheif) | HEIC 解码 | LGPL-3.0 |
+| [CUPS](https://github.com/OpenPrinting/cups) | 打印队列 | Apache-2.0 |
+| [tini](https://github.com/krallin/tini) | 容器 PID 1 | MIT |
+| [OpenCV.js](https://github.com/opencv/opencv) | 网页扫描的 ORB / 单应跟踪 | Apache-2.0 |
+
+## 许可证
+
+本项目以 MIT 许可证开源，见 [LICENSE](LICENSE)。
+
+镜像内含 FFmpeg、libheif、CUPS 等第三方组件，分别遵循各自许可证（见上表）。

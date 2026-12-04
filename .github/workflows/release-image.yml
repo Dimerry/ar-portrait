@@ -1,0 +1,89 @@
+name: Publish container image
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 前端产物（app/static/web/dist）不入库，必须在 docker build 之前生成，
+      # 否则镜像会缺少 Web 界面。
+      - name: Install Rust (wasm32)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "web -> target"
+
+      - name: Install wasm-bindgen-cli
+        run: |
+          set -euo pipefail
+          # 版本取自 web/Cargo.lock，避免与 wasm-bindgen 依赖漂移
+          wb=$(awk '/^name = "wasm-bindgen"$/{f=1} f && /^version = /{gsub(/[^0-9.]/,""); print; exit}' web/Cargo.lock)
+          [ -n "$wb" ] || { echo "无法从 web/Cargo.lock 读取 wasm-bindgen 版本" >&2; exit 1; }
+          url="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${wb}/wasm-bindgen-${wb}-x86_64-unknown-linux-musl.tar.gz"
+          curl -sSfL "$url" | tar -xz -C /tmp
+          sudo install -m 0755 "/tmp/wasm-bindgen-${wb}-x86_64-unknown-linux-musl/wasm-bindgen" /usr/local/bin/wasm-bindgen
+          wasm-bindgen --version
+
+      - name: Fetch OpenCV.js (web scanner dependency)
+        run: bash scripts/fetch_opencv.sh
+
+      - name: Build web assets (Leptos → WASM)
+        run: bash scripts/build_web.sh
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/dimerry/ar-portrait
+          tags: |
+            type=ref,event=tag
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            # 手动触发（workflow_dispatch）时给一个分支名标签，方便不发版也验证构建链路
+            type=raw,value=ci-${{ github.ref_name }},enable=${{ github.event_name == 'workflow_dispatch' }}
+
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ./app
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # 新包默认私有；改为公开只读，匿名 docker pull 才能用
+      - name: Make package public
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh api --method PATCH /user/packages/container/ar-portrait -f visibility=public
+
+      # 不要在这里自动清理旧版本。
+      # GHCR 把同一次 buildx 推送产生的平台清单、attestation 清单也各算一个
+      # package version：min-versions-to-keep: 1 会把刚推上去的子清单当成
+      # “旧版本”删掉，只剩一个悬空的顶层 index，表现就是 tag 能解析、
+      # docker pull 报 manifest unknown（v0.2.14 已踩过）。
+      # 需要回收空间时手动按 tag 删除整组版本，或确认保留数 >= 每次构建的
+      # manifest 数（本仓库为 3：index + amd64 + attestation）。

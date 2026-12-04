@@ -1,0 +1,22 @@
+# 直接拉取已发布镜像的部署模板（linux/amd64）。
+# 用法：cp .env.example .env && docker compose up -d
+services:
+  ar-portrait:
+    image: ghcr.io/dimerry/ar-portrait:${AR_VERSION:-0.2.15}
+    container_name: ar-portrait
+    restart: unless-stopped
+    ports:
+      - "${AR_PORT:-8090}:8090"
+    environment:
+      AR_PORT: "8090"
+      AR_DATA_DIR: "/data"
+      AR_PUBLIC_URL: "${AR_PUBLIC_URL:-http://localhost:8090}"
+      AR_TRUST_PROXY: "${AR_TRUST_PROXY:-false}"
+      AR_PRINT_BACKEND: "${AR_PRINT_BACKEND:-cups}"
+      AR_PRINTER_HOST: "${AR_PRINTER_HOST:-}"
+      AR_PRINT_MEDIA_DEFAULT: "${AR_PRINT_MEDIA_DEFAULT:-4x6}"
+      RUST_LOG: "${RUST_LOG:-info}"
+    volumes:
+      - "${AR_DATA_HOST:-./data}:/data:rw"
+    # 数据目录属主不是 uid 10001 时，可取消下面一行注释
+    # user: "0:0"

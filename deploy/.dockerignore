@@ -1,0 +1,7 @@
+# 一体镜像只需要 models/ 下的模型文件，运行数据不进构建上下文
+data/
+models/*.part
+*.tgz
+.env
+.env.*
+!.env.example

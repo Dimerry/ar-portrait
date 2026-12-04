@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>AR Portrait — Warm Album</title>
+<style>
+:root{
+  --bg:#FAF6F0; --surface:#FFFFFF; --surface2:#F6EFE6; --text:#2C2219; --muted:#8A7A69;
+  --line:#EBE0D2; --brand:#C2410C; --brand-deep:#9A3412; --brand-soft:#FDF0E7;
+  --green:#0F766E; --green-soft:#ECFDF5; --amber:#B45309; --amber-soft:#FFF7E6;
+  --r:20px; --shadow:0 2px 4px rgba(70,45,20,.04),0 14px 40px rgba(70,45,20,.07);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Noto Sans SC",sans-serif}
+.wrap{max-width:1360px;margin:0 auto;padding:0 30px 46px}
+header{display:flex;align-items:center;gap:26px;padding:22px 0 18px}
+.brand{display:flex;align-items:center;gap:11px;font-weight:700;font-size:17px;letter-spacing:-.2px}
+.logo{width:38px;height:38px;border-radius:13px;background:linear-gradient(150deg,#EA580C,#9A3412);display:grid;place-items:center;box-shadow:0 8px 20px rgba(194,65,12,.22)}
+.logo svg{width:21px;height:21px;stroke:#FFF7ED;fill:none;stroke-width:1.8}
+nav{display:flex;gap:4px;margin-left:14px}
+nav a{font-size:13px;color:#6B5B4B;text-decoration:none;padding:8px 13px;border-radius:20px;font-weight:550}
+nav a.on{background:var(--surface);color:var(--brand-deep);box-shadow:0 2px 8px rgba(70,45,20,.06)}
+.ha-right{margin-left:auto;display:flex;align-items:center;gap:10px}
+.search{display:flex;align-items:center;gap:8px;height:40px;width:260px;background:var(--surface);border:1px solid var(--line);border-radius:22px;padding:0 15px;color:#A99784}
+.search svg{width:15px;height:15px;stroke:#B3A28F;fill:none;stroke-width:1.8}
+.btn{height:40px;padding:0 18px;border-radius:22px;background:var(--surface);border:1px solid var(--line);color:#4A3B2C;font-size:13px;font-weight:600;display:inline-flex;align-items:center;gap:7px;text-decoration:none}
+.btn svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.9}
+.btn.primary{background:var(--brand);border-color:var(--brand);color:#FFF7ED;box-shadow:0 8px 20px rgba(194,65,12,.22)}
+.ava{width:38px;height:38px;border-radius:50%;background:linear-gradient(140deg,#FCD34D,#F59E0B);display:grid;place-items:center;font-weight:700;color:#78350F;font-size:12px;border:2px solid #fff;box-shadow:0 2px 8px rgba(70,45,20,.12)}
+/* hero */
+.hero{display:grid;grid-template-columns:1.25fr .75fr;gap:18px;margin:6px 0 18px}
+.hero-main{position:relative;border-radius:26px;overflow:hidden;min-height:270px;padding:32px 34px;color:#FFF7ED;background:
+  radial-gradient(90% 120% at 80% 10%,rgba(253,186,116,.55),transparent 60%),
+  linear-gradient(140deg,#7C2D12 0%,#9A3412 45%,#C2410C 100%);box-shadow:0 20px 50px rgba(124,45,18,.24)}
+.hero-main:after{content:"";position:absolute;right:-40px;bottom:-90px;width:300px;height:300px;border-radius:50%;border:1px solid rgba(255,247,237,.22);box-shadow:0 0 0 40px rgba(255,247,237,.05),0 0 0 80px rgba(255,247,237,.04)}
+.eyebrow{font-size:11px;letter-spacing:2.4px;text-transform:uppercase;color:#FED7AA;font-weight:700}
+.hero-main h1{font-size:32px;line-height:1.25;letter-spacing:-.8px;font-weight:700;margin:11px 0 10px;max-width:430px}
+.hero-main p{font-size:13px;color:#FED7AA;max-width:400px;line-height:1.65}
+.hero-main .b{display:flex;gap:9px;margin-top:22px;position:relative;z-index:2}
+.hero-main .btn{height:38px;border-radius:19px;font-size:12.5px}
+.hero-main .btn.primary{background:#FFF7ED;color:#9A3412;border-color:#FFF7ED;box-shadow:0 8px 20px rgba(0,0,0,.14)}
+.hero-main .btn.ghosty{background:rgba(255,247,237,.12);border-color:rgba(255,247,237,.26);color:#FFF7ED}
+.hero-stats{display:grid;grid-template-rows:1fr 1fr;gap:14px}
+.stat{background:var(--surface);border:1px solid var(--line);border-radius:22px;padding:18px 20px;box-shadow:var(--shadow);display:flex;align-items:center;gap:14px}
+.stat .ring{width:54px;height:54px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:700;flex:0 0 54px}
+.ring.a{background:conic-gradient(#C2410C 100%,#F3E7D9 0);color:#fff}
+.ring.b{background:conic-gradient(#0F766E 78%,#E7F3F0 0);color:#fff}
+.stat b{display:block;font-size:19px;letter-spacing:-.3px}
+.stat span{font-size:11.5px;color:var(--muted)}
+/* sections */
+.sec{display:flex;align-items:flex-end;justify-content:space-between;margin:26px 0 12px}
+.sec h2{font-size:17px;letter-spacing:-.3px;font-weight:700}
+.sec p{font-size:12px;color:var(--muted);margin-top:3px}
+.sec a{font-size:12.5px;color:var(--brand-deep);font-weight:650;text-decoration:none}
+.fams{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.fam{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:14px;box-shadow:var(--shadow);display:flex;align-items:center;gap:12px}
+.stack{display:flex}
+.stack .a{width:32px;height:32px;border-radius:50%;border:2px solid #fff;margin-left:-8px;display:grid;place-items:center;font-size:10.5px;font-weight:700;color:#7C2D12}
+.stack .a:first-child{margin-left:0}
+.a1{background:#FDE68A}.a2{background:#FBCFE8}.a3{background:#BFDBFE}.a4{background:#BBF7D0}
+.fam .t b{display:block;font-size:13px}
+.fam .t span{font-size:11px;color:var(--muted)}
+.fam .n{margin-left:auto;font-size:10.5px;font-weight:700;color:var(--green);background:var(--green-soft);border-radius:20px;padding:3px 9px}
+/* gallery */
+.tools{display:flex;align-items:center;gap:8px;margin-bottom:12px}
+.chip{height:32px;padding:0 13px;border-radius:16px;border:1px solid var(--line);background:var(--surface);font-size:12px;color:#6B5B4B;display:inline-flex;align-items:center;gap:6px}
+.chip.on{background:#2C2219;border-color:#2C2219;color:#FFF7ED}
+.tools .right{margin-left:auto;display:flex;gap:6px}
+.seg{display:flex;background:var(--surface2);border-radius:10px;padding:3px}
+.seg b{width:30px;height:26px;border-radius:8px;display:grid;place-items:center;color:#A99784}
+.seg b.on{background:#fff;color:#2C2219;box-shadow:0 1px 4px rgba(70,45,20,.12)}
+.gal{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.ph{background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:8px;box-shadow:var(--shadow);position:relative}
+.ph .im{aspect-ratio:1/1;border-radius:13px;position:relative;overflow:hidden}
+.g1{background:linear-gradient(155deg,#FDBA74,#C2410C 62%,#7C2D12)}
+.g2{background:linear-gradient(155deg,#A5F3FC,#0E7490 62%,#164E63)}
+.g3{background:linear-gradient(155deg,#DDD6FE,#6D28D9 62%,#3B0764)}
+.g4{background:linear-gradient(155deg,#BBF7D0,#15803D 62%,#052E16)}
+.g5{background:linear-gradient(155deg,#FECDD3,#BE123C 62%,#4C0519)}
+.g6{background:linear-gradient(155deg,#FDE68A,#B45309 62%,#451A03)}
+.g7{background:linear-gradient(155deg,#E9D5FF,#7E22CE 62%,#3B0764)}
+.g8{background:linear-gradient(155deg,#BFDBFE,#1D4ED8 62%,#172554)}
+.im:after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,transparent 50%,rgba(28,18,8,.55))}
+.im .t{position:absolute;left:10px;bottom:9px;color:#FFF7ED;font-size:11.5px;font-weight:600;z-index:2;text-shadow:0 1px 4px rgba(0,0,0,.35)}
+.im .badge{position:absolute;right:8px;top:8px;z-index:2;font-size:9.5px;font-weight:700;background:rgba(255,247,237,.9);color:#9A3412;border-radius:20px;padding:2px 7px;display:flex;align-items:center;gap:3px}
+.im .badge svg{width:10px;height:10px;stroke:#9A3412;fill:none;stroke-width:2.2}
+.im .play{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:34px;height:34px;border-radius:50%;background:rgba(255,247,237,.88);display:grid;place-items:center;z-index:2;box-shadow:0 4px 12px rgba(0,0,0,.2)}
+.im .play svg{width:13px;height:13px;fill:#9A3412;margin-left:2px}
+.ph .pb{display:flex;align-items:center;justify-content:space-between;padding:8px 4px 2px}
+.ph .pb span{font-size:10.5px;color:var(--muted)}
+.ph .pb b{font-size:10.5px;font-weight:650;color:var(--green);background:var(--green-soft);border-radius:6px;padding:1px 6px}
+.footnav{display:none}
+@media(max-width:1100px){.hero{grid-template-columns:1fr}.gal{grid-template-columns:repeat(3,1fr)}.fams{grid-template-columns:1fr 1fr}nav{display:none}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand"><div class="logo"><svg viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg></div>AR Portrait</div>
+    <nav>
+      <a class="on">首页</a><a>图库</a><a>AR 库</a><a>打印</a><a>家庭</a><a>发布</a>
+    </nav>
+    <div class="ha-right">
+      <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>搜索照片或家庭</div>
+      <a class="btn"><svg viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 20h16"/></svg>上传</a>
+      <div class="ava">D</div>
+    </div>
+  </header>
+
+  <section class="hero">
+    <div class="hero-main">
+      <div class="eyebrow">Family AR Portrait</div>
+      <h1>照片是入口，回忆会在镜头里继续播放。</h1>
+      <p>把照片和视频上传一次，家人用手机对准照片，就能看到当时的声音与画面。AI 帮你先找准方向，端侧完成精确定位。</p>
+      <div class="b">
+        <a class="btn primary"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>新建一条记录</a>
+        <a class="btn ghosty"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7V5z"/></svg>打开家庭 AR</a>
+      </div>
+    </div>
+    <div class="hero-stats">
+      <div class="stat">
+        <div class="ring a">12</div>
+        <div><b>12 条记录</b><span>全部完成 AR 编译 · 今天 +2</span></div>
+      </div>
+      <div class="stat">
+        <div class="ring b">96%</div>
+        <div><b>AI 命中 96%</b><span>平均 42ms · 候选 4 张</span></div>
+      </div>
+    </div>
+  </section>
+
+  <div class="sec"><div><h2>家庭相册</h2><p>把照片分享给家人，一起添加记忆</p></div><a>管理家庭</a></div>
+  <section class="fams">
+    <div class="fam">
+      <div class="stack"><div class="a a1">D</div><div class="a a2">Z</div></div>
+      <div class="t"><b>中央公园</b><span>2 位成员 · 8 张照片</span></div><span class="n">已共享</span>
+    </div>
+    <div class="fam">
+      <div class="stack"><div class="a a3">L</div><div class="a a4">M</div><div class="a a1">D</div></div>
+      <div class="t"><b>海边假期</b><span>3 位成员 · 5 张照片</span></div><span class="n">已共享</span>
+    </div>
+    <div class="fam" style="border-style:dashed;background:transparent;box-shadow:none">
+      <div class="stack"><div class="a" style="background:#F3E7D9;color:#9A3412">+</div></div>
+      <div class="t"><b>新建家庭</b><span>邀请家人共同上传</span></div>
+    </div>
+  </section>
+
+  <div class="sec"><div><h2>最近的照片</h2><p>12 条记录 · 按上传时间倒序</p></div><a>查看全部 12 张</a></div>
+  <div class="tools">
+    <span class="chip on">全部</span><span class="chip">有视频</span><span class="chip">我的</span><span class="chip">家庭共享</span>
+    <div class="right"><div class="seg"><b class="on"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></b><b><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h16"/></svg></b></div></div>
+  </div>
+  <section class="gal">
+    <div class="ph"><div class="im g1"><span class="badge"><svg viewBox="0 0 24 24"><path d="M4 12.5l5 5L20 6.5"/></svg>AR 就绪</span><div class="play"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7V5z"/></svg></div><span class="t">中央公园 · 秋</span></div><div class="pb"><span>00:12 · 今天 15:42</span><b>已编译</b></div></div>
+    <div class="ph"><div class="im g2"><span class="badge"><svg viewBox="0 0 24 24"><path d="M4 12.5l5 5L20 6.5"/></svg>AR 就绪</span><div class="play"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7V5z"/></svg></div><span class="t">海边日落</span></div><div class="pb"><span>00:08 · 今天 14:25</span><b>已编译</b></div></div>
+    <div class="ph"><div class="im g3"><span class="badge"><svg viewBox="0 0 24 24"><path d="M4 12.5l5 5L20 6.5"/></svg>AR 就绪</span><div class="play"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7V5z"/></svg></div><span class="t">紫色山谷</span></div><div class="pb"><span>00:15 · 今天 11:03</span><b>已编译</b></div></div>
+    <div class="ph"><div class="im g4"><span class="badge"><svg viewBox="0 0 24 24"><path d="M4 12.5l5 5L20 6.5"/></svg>AR 就绪</span><div class="play"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7V5z"/></svg></div><span class="t">林间小径</span></div><div class="pb"><span>00:06 · 昨天</span><b>已编译</b></div></div>
+    <div class="ph"><div class="im g5"><span class="badge"><svg viewBox="0 0 24 24"><path d="M4 12.5l5 5L20 6.5"/></svg>AR 就绪</span><div class="play"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7V5z"/></svg></div><span class="t">粉色晚霞</span></div><div class="pb"><span>00:10 · 昨天</span><b>已编译</b></div></div>
+    <div class="ph"><div class="im g6"><span class="badge" style="color:#0F766E">仅照片</span><span class="t">麦田</span></div><div class="pb"><span>JPG · 昨天</span><b style="color:#B45309;background:#FFF7E6">无视频</b></div></div>
+    <div class="ph"><div class="im g7"><span class="badge"><svg viewBox="0 0 24 24"><path d="M4 12.5l5 5L20 6.5"/></svg>AR 就绪</span><div class="play"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7V5z"/></svg></div><span class="t">紫色花田</span></div><div class="pb"><span>00:09 · 11-24</span><b>已编译</b></div></div>
+    <div class="ph"><div class="im g8"><span class="badge"><svg viewBox="0 0 24 24"><path d="M4 12.5l5 5L20 6.5"/></svg>AR 就绪</span><div class="play"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7V5z"/></svg></div><span class="t">蓝色港湾</span></div><div class="pb"><span>00:11 · 11-24</span><b>已编译</b></div></div>
+  </section>
+</div>
+</body>
+</html>

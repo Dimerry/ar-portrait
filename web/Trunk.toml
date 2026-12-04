@@ -1,0 +1,11 @@
+[build]
+target = "index.html"
+dist = "dist"
+# 前端挂在 /next/，静态资源用绝对前缀，避免与旧壳冲突
+public_url = "/next/"
+
+[serve]
+port = 8081
+
+[watch]
+ignore = ["dist"]

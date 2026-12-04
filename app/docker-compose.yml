@@ -1,0 +1,51 @@
+services:
+  ar-portrait:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ar-portrait:0.2.16-exp118
+    container_name: ar-portrait
+    restart: unless-stopped
+    # 以 root 运行，避免宿主机数据目录属主与镜像内用户（uid 10001）不一致
+    user: "0:0"
+    ports:
+      - "8090:8090"
+      - "8091:8091"
+    environment:
+      AR_PORT: "8090"
+      AR_DATA_DIR: "/data"
+      # 对外地址：分享链接/二维码/APK 下载统一用它拼接；反代后填实际 HTTPS 地址
+      AR_PUBLIC_URL: "${AR_PUBLIC_URL:-http://localhost:8090}"
+      AR_TLS_PORT: "${AR_TLS_PORT:-8091}"
+      AR_TRUST_PROXY: "${AR_TRUST_PROXY:-false}"
+      # 打印：默认走容器内 CUPS 队列；打印机优先在 Web「打印队列 → 打印机」里连接，AR_PRINTER_HOST 仅作兜底
+      AR_PRINT_BACKEND: "cups"
+      AR_PRINTER_HOST: "${AR_PRINTER_HOST:-}"
+      AR_PRINT_MEDIA_DEFAULT: "4x6"
+      # 小内存机器在 deploy.env 里调低：TRANSCODE 建议 1~2
+      AR_TRANSCODE_CONCURRENCY: "${AR_TRANSCODE_CONCURRENCY:-4}"
+      AR_DB_POOL: "${AR_DB_POOL:-24}"
+      AR_DB_CACHE_MB: "${AR_DB_CACHE_MB:-64}"
+      AR_MAX_UPLOAD_MB: "1024"
+      AR_SESSION_DAYS: "30"
+      AR_LOG_FORMAT: "json"
+      # 内置 HTTPS（没有反代时用）：证书链与私钥都填了才启用，留空则维持明文 + 反代
+      AR_TLS_CERT: "${AR_TLS_CERT:-}"
+      AR_TLS_KEY: "${AR_TLS_KEY:-}"
+      # 可选：额外监听一个明文端口，308 跳到 HTTPS
+      AR_TLS_REDIRECT_PORT: "${AR_TLS_REDIRECT_PORT:-}"
+      # CUPS：留空则在容器内起 cupsd；填 host:631 用外部 CUPS
+      CUPS_SERVER: "${CUPS_SERVER:-}"
+      # 建队列用的 PPD/驱动型号，空则 raw（见 docs/18）
+      AR_PRINT_PPD_MODEL: "${AR_PRINT_PPD_MODEL:-}"
+      RUST_LOG: "info"
+    volumes:
+      # 生产：指向宿主机数据目录
+      - "${AR_DATA_HOST:-./data}:/data:rw"
+      # 证书目录（启用内置 HTTPS 时挂进来，路径与 AR_TLS_CERT/AR_TLS_KEY 对应）
+      # - "${AR_TLS_HOST:-./certs}:/certs:ro"
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"

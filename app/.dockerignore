@@ -1,0 +1,10 @@
+target/
+data/
+models/
+.git/
+.gitignore
+*.db
+*.db-wal
+*.db-shm
+temp/
+output/

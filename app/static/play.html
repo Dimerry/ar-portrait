@@ -1,0 +1,496 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#000000">
+<title>AR 播放</title>
+<style>
+  :root{ --fg:#f5f7fa; --dim:#9aa4b2; }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%;margin:0;background:#000;color:var(--fg);
+            font:14px/1.5 system-ui,-apple-system,"PingFang SC","Noto Sans SC",sans-serif;overflow:hidden}
+  /* 用弹性布局 + 明确的 max-width/max-height，让媒体按比例完整落在视口内。
+     旧写法是 grid + place-items:center，隐式行高由内容撑开，百分比 max-height
+     在不定高行里失效：竖图/竖视频会先按 100% 宽度放大，再被 overflow:hidden
+     上下裁掉，表现为「横向铺满、竖向裁切」。 */
+  #stage{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+         background:#000;overflow:hidden}
+  #stage img,#stage video{max-width:100%;max-height:100%;width:auto;height:auto;
+    object-fit:contain;display:block;
+    transition:transform .06s linear;transform-origin:50% 50%;will-change:transform}
+  header{position:fixed;top:0;left:0;right:0;z-index:5;padding:14px 16px 26px;
+         display:flex;align-items:center;gap:10px;
+         background:linear-gradient(180deg,rgba(0,0,0,.72),transparent);pointer-events:none}
+  header b{font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  header .sp{flex:1}
+  header button,header a{pointer-events:auto}
+  .chip{display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:999px;
+        background:rgba(255,255,255,.14);color:#fff;border:1px solid rgba(255,255,255,.18);
+        font-size:13px;backdrop-filter:blur(8px);text-decoration:none}
+  .chip:active{background:rgba(255,255,255,.26)}
+  .chip[disabled]{opacity:.4}
+  footer{position:fixed;left:0;right:0;bottom:0;z-index:5;padding:18px 16px calc(18px + env(safe-area-inset-bottom));
+         display:flex;gap:10px;align-items:center;justify-content:center;
+         background:linear-gradient(0deg,rgba(0,0,0,.72),transparent)}
+  .tip{position:fixed;left:50%;bottom:76px;transform:translateX(-50%);z-index:6;
+       background:rgba(20,22,26,.92);border:1px solid rgba(255,255,255,.12);color:#e9eef5;
+       padding:9px 14px;border-radius:12px;font-size:12.5px;max-width:86vw;text-align:center;display:none}
+  .tip.show{display:block}
+  .empty{position:fixed;inset:0;display:grid;place-items:center;text-align:center;color:var(--dim);padding:24px}
+  .empty b{display:block;color:#fff;margin-bottom:8px;font-size:15px}
+  #ref{position:fixed;right:12px;bottom:86px;z-index:7;width:33vw;max-width:200px;display:none;
+       border-radius:12px;overflow:hidden;border:1px solid rgba(255,255,255,.35);
+       box-shadow:0 8px 24px rgba(0,0,0,.55);touch-action:none;cursor:grab;background:#fff}
+  #ref.on{display:block}
+  #ref img{width:100%;display:block;pointer-events:none}
+  #ref .bar{position:absolute;left:0;right:0;bottom:0;padding:3px 6px;font-size:10.5px;
+            color:#fff;background:rgba(0,0,0,.55);backdrop-filter:blur(4px);pointer-events:none}
+  #xr{position:fixed;inset:0;display:none;z-index:9;background:#000}
+  #xr canvas{width:100%;height:100%;display:block}
+  @media (display-mode: fullscreen){ header,footer{display:none} }
+</style>
+</head>
+<body>
+
+<header>
+  <b id="title">AR 播放</b>
+  <span class="sp"></span>
+  <button class="chip" id="gyroBtn" hidden>视差</button>
+  <button class="chip" id="refBtn" hidden>对照</button>
+  <button class="chip" id="xrBtn" hidden>AR 模式</button>
+  <a class="chip" id="markerBtn" hidden>目标图</a>
+  <a class="chip" id="back" href="/">返回</a>
+</header>
+
+<div id="stage"></div>
+<div id="xr"><canvas id="xrCanvas"></canvas></div>
+<div class="tip" id="tip"></div>
+<div id="ref"><img id="refImg" alt="对照"><div class="bar">对照 · 可拖动</div></div>
+
+<footer>
+  <button class="chip" id="restart">重播</button>
+  <button class="chip" id="full">全屏</button>
+  <a class="chip" id="dl">下载</a>
+</footer>
+
+<script>
+(function(){
+  "use strict";
+  const $ = s => document.querySelector(s);
+  const id = location.pathname.split("/").filter(Boolean).pop();
+  let item = null, video = null;
+
+  function tip(text, ms){
+    const t = $("#tip");
+    t.textContent = text; t.classList.add("show");
+    clearTimeout(t._h); t._h = setTimeout(()=>t.classList.remove("show"), ms || 2600);
+  }
+
+  async function api(path){
+    const r = await fetch(path, { credentials:"same-origin" });
+    if(r.status === 401){ location.href = "/"; throw new Error("未登录"); }
+    const d = await r.json().catch(()=>null);
+    if(!r.ok) throw new Error((d && d.error && d.error.message) || ("加载失败 " + r.status));
+    return d;
+  }
+
+  async function boot(){
+    try{
+      item = await api("/api/v1/items/" + encodeURIComponent(id));
+    }catch(e){
+      // 错误信息可能来自服务端任意文本，必须按纯文本插入，禁止拼 innerHTML
+      const box = document.createElement('div');
+      box.className = 'empty';
+      const inner = document.createElement('div');
+      const b = document.createElement('b');
+      b.textContent = '无法打开';
+      inner.appendChild(b);
+      inner.appendChild(document.createTextNode(e && e.message ? e.message : ''));
+      box.appendChild(inner);
+      document.body.replaceChildren(box);
+      return;
+    }
+    $("#title").textContent = item.title || "AR 播放";
+    const stage = $("#stage");
+
+    if(item.videoName){
+      video = document.createElement("video");
+      video.src = "/f/" + item.videoName;
+      video.poster = "/f/" + item.imageName;
+      video.controls = true; video.playsInline = true;
+      video.setAttribute("playsinline","");
+      video.preload = "auto";
+      video.loop = true;
+      stage.appendChild(video);
+      $("#dl").href = "/f/" + item.videoName;
+      $("#dl").setAttribute("download", (item.title || "ar") + ".mp4");
+      video.play().catch(()=>{});
+      if(video.requestFullscreen || video.webkitEnterFullscreen) { /* iOS 走视频自带全屏 */ }
+      setupXR();
+    }else{
+      const img = document.createElement("img");
+      img.src = "/f/" + item.imageName;
+      img.alt = item.title || "";
+      stage.appendChild(img);
+      $("#dl").href = "/f/" + item.imageName;
+      $("#dl").setAttribute("download", (item.title || "ar") + ".jpg");
+      $("#restart").hidden = true;
+      $("#xrBtn").hidden = true;
+      $("#markerBtn").href = "/marker/" + encodeURIComponent(id);
+      $("#markerBtn").hidden = false;
+      $("#gyroBtn").hidden = false;
+      setupGesture(img);
+      setupGyro(img);
+      setupRef();
+    }
+  }
+
+
+  /* ---------------- 对照浮层：与打印出的目标图比对 ----------------
+     手机端浏览器没有 WebXR Image Tracking，扫码识别要靠 APK（ARCore）。
+     在网页端先用「对照」把原图浮在取景画面上，方便确认打印件对位与清晰度。 */
+  function setupRef(){
+    const box = $("#ref"), img = $("#refImg"), btn = $("#refBtn");
+    img.src = "/f/" + item.imageName + "?w=480";
+    btn.hidden = false;
+    btn.onclick = ()=>{
+      const on = box.classList.toggle("on");
+      btn.textContent = on ? "关闭对照" : "对照";
+    };
+
+    // 拖动：单指/鼠标均可，限制在视口内
+    let drag = null;
+    box.addEventListener("pointerdown", ev=>{
+      box.setPointerCapture(ev.pointerId);
+      const r = box.getBoundingClientRect();
+      drag = { dx: ev.clientX - r.left, dy: ev.clientY - r.top };
+      box.style.cursor = "grabbing";
+    });
+    box.addEventListener("pointermove", ev=>{
+      if(!drag) return;
+      const r = box.getBoundingClientRect();
+      let x = ev.clientX - drag.dx, y = ev.clientY - drag.dy;
+      x = Math.max(6, Math.min(window.innerWidth - r.width - 6, x));
+      y = Math.max(60, Math.min(window.innerHeight - r.height - 6, y));
+      box.style.left = x + "px";
+      box.style.top = y + "px";
+      box.style.right = "auto";
+      box.style.bottom = "auto";
+    });
+    const stop = ()=>{
+      drag = null; box.style.cursor = "grab";
+      try{ box.releasePointerCapture; }catch(e){}
+    };
+    box.addEventListener("pointerup", stop);
+    box.addEventListener("pointercancel", stop);
+  }
+
+  /* ---------------- 手势：双指缩放/旋转，单指平移（仅图片） ---------------- */
+  function setupGesture(el){
+    const G = { scale:1, rot:0, x:0, y:0, pointer:new Map(), base:null };
+    const apply = ()=>{
+      el.style.transform = "translate(" + G.x + "px," + G.y + "px) scale(" + G.scale + ") rotate(" + G.rot + "deg)";
+    };
+    const dist = (a,b)=> Math.hypot(a.x-b.x, a.y-b.y);
+    const angle = (a,b)=> Math.atan2(b.y-a.y, b.x-a.x) * 180 / Math.PI;
+    const stage = $("#stage");
+
+    stage.addEventListener("pointerdown", ev=>{
+      if(ev.target !== el) return;
+      stage.setPointerCapture(ev.pointerId);
+      G.pointer.set(ev.pointerId, { x:ev.clientX, y:ev.clientY });
+      if(G.pointer.size === 2){
+        const [a,b] = [...G.pointer.values()];
+        G.base = { d: dist(a,b), a: angle(a,b), s: G.scale, r: G.rot };
+      }else{
+        G.base = null;
+        G.drag = { x:ev.clientX, y:ev.clientY, tx:G.x, ty:G.y };
+      }
+    });
+
+    stage.addEventListener("pointermove", ev=>{
+      if(!G.pointer.has(ev.pointerId)) return;
+      G.pointer.set(ev.pointerId, { x:ev.clientX, y:ev.clientY });
+      if(G.pointer.size >= 2 && G.base){
+        const [a,b] = [...G.pointer.values()];
+        const d = dist(a,b), ang = angle(a,b);
+        G.scale = Math.min(6, Math.max(1, G.base.s * (d / (G.base.d || 1))));
+        G.rot = G.base.r + (ang - G.base.a);
+        G.drag = null;
+        apply();
+      }else if(G.drag && G.scale > 1.01){
+        G.x = G.drag.tx + (ev.clientX - G.drag.x);
+        G.y = G.drag.ty + (ev.clientY - G.drag.y);
+        apply();
+      }
+    });
+
+    const end = ev=>{
+      G.pointer.delete(ev.pointerId);
+      if(G.pointer.size < 2) G.base = null;
+      if(G.pointer.size === 0){
+        if(G.scale < 1.02){ G.scale = 1; G.x = 0; G.y = 0; G.rot = 0; apply(); }
+      }
+    };
+    stage.addEventListener("pointerup", end);
+    stage.addEventListener("pointercancel", end);
+
+    // 双击复位
+    stage.addEventListener("dblclick", ()=>{
+      G.scale = 1; G.rot = 0; G.x = 0; G.y = 0; apply();
+    });
+  }
+
+  /* ---------------- 陀螺仪视差：倾斜手机时图片轻微 3D 偏移 ---------------- */
+  function setupGyro(el){
+    let on = false, handler = null;
+    const btn = $("#gyroBtn");
+
+    async function enable(){
+      try{
+        if(typeof DeviceOrientationEvent !== "undefined" && DeviceOrientationEvent.requestPermission){
+          const p = await DeviceOrientationEvent.requestPermission();
+          if(p !== "granted") throw new Error("未授权");
+        }
+        if(!("DeviceOrientationEvent" in window)) throw new Error("设备不支持");
+        handler = ev=>{
+          const ry = (ev.gamma || 0) / 45;   // 左右倾斜 -1~1
+          const rx = (ev.beta || 0) / 45;    // 前后倾斜
+          const d = 14;
+          el.style.transform = "perspective(900px) rotateY(" + Math.max(-10, Math.min(10, ry*8)) +
+            "deg) rotateX(" + Math.max(-10, Math.min(10, -rx*8)) + "deg) translate(" +
+            Math.max(-d, Math.min(d, -ry*d)) + "px," + Math.max(-d, Math.min(d, rx*d)) + "px)";
+        };
+        window.addEventListener("deviceorientation", handler, true);
+        on = true; btn.textContent = "关视差";
+        tip("视差模式：轻微倾斜手机，画面会产生立体位移");
+      }catch(e){
+        tip("无法开启视差：" + e.message);
+      }
+    }
+
+    function disable(){
+      if(handler) window.removeEventListener("deviceorientation", handler, true);
+      handler = null; on = false; btn.textContent = "视差";
+      el.style.transform = "";
+    }
+
+    btn.onclick = ()=>{ on ? disable() : enable(); };
+  }
+
+  $("#restart").onclick = ()=>{ if(video){ video.currentTime = 0; video.play().catch(()=>{}); } };
+  $("#full").onclick = async ()=>{
+    const el = video || $("#stage img");
+    try{
+      if(document.fullscreenElement) await document.exitFullscreen();
+      else await (el.requestFullscreen ? el.requestFullscreen() : el.webkitEnterFullscreen());
+    }catch(e){ tip("此浏览器不支持全屏"); }
+  };
+
+  /* ---------------- WebXR：把视频贴到眼前 1.6m 的平面上 ---------------- */
+  const XR = {
+    session:null, gl:null, program:null, tex:null, buf:null, refSpace:null, size:{x:0.9,y:0.6},
+    async supported(){
+      if(!navigator.xr || !navigator.xr.isSessionSupported) return false;
+      try{ return await navigator.xr.isSessionSupported("immersive-ar"); }catch(e){ return false; }
+    }
+  };
+
+  function setupXR(){
+    XR.supported().then(ok=>{ if(ok) $("#xrBtn").hidden = false; });
+    $("#xrBtn").onclick = startXR;
+  }
+
+  async function startXR(){
+    try{
+      const session = await navigator.xr.requestSession("immersive-ar", {
+        requiredFeatures: ["local"],
+        optionalFeatures: ["dom-overlay"],
+        domOverlay: { root: document.body }
+      });
+      const canvas = $("#xrCanvas");
+      const gl = canvas.getContext("webgl2", { xrCompatible:true }) || canvas.getContext("webgl", { xrCompatible:true });
+      if(!gl) throw new Error("WebGL 不可用");
+      XR.gl2 = typeof WebGL2RenderingContext !== "undefined" && gl instanceof WebGL2RenderingContext;
+      await gl.makeXRCompatible();
+      XR.gl = gl; XR.session = session;
+
+      const layer = new XRWebGLLayer(session, gl);
+      session.updateRenderState({ baseLayer: layer });
+
+      XR.program = buildProgram(gl);
+      XR.tex = createVideoTexture(gl);
+      XR.buf = createQuad(gl);
+      XR.refSpace = await session.requestReferenceSpace("local");
+
+      $("#xr").style.display = "block";
+      session.addEventListener("end", ()=>{
+        XR.session = null;
+        $("#xr").style.display = "none";
+      });
+
+      session.requestAnimationFrame(onXRFrame);
+      tip("AR 模式：视频平面已放置在你前方，缓慢移动手机观察");
+    }catch(e){
+      tip("AR 模式启动失败：" + e.message);
+    }
+  }
+
+  function createQuad(gl){
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    // 单位平面（-0.5~0.5），z=0
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+      -0.5,-0.5,0,  0.5,-0.5,0,  0.5,0.5,0,
+      -0.5,-0.5,0,  0.5,0.5,0,  -0.5,0.5,0
+    ]), gl.STATIC_DRAW);
+    return buf;
+  }
+
+  function createVideoTexture(gl){
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return tex;
+  }
+
+  function buildProgram(gl){
+    const vs = XR.gl2 ? `#version 300 es
+      in vec3 pos;
+      out vec2 uv;
+      uniform mat4 vp;
+      uniform vec3 offset;
+      uniform vec2 size;
+      void main(){
+        vec3 p = vec3(pos.x*size.x, pos.y*size.y, 0.0) + offset;
+        uv = pos.xy + 0.5;
+        gl_Position = vp * vec4(p, 1.0);
+      }` : `
+      attribute vec3 pos;
+      varying vec2 uv;
+      uniform mat4 vp;
+      uniform vec3 offset;
+      uniform vec2 size;
+      void main(){
+        vec3 p = vec3(pos.x*size.x, pos.y*size.y, 0.0) + offset;
+        uv = pos.xy + 0.5;
+        gl_Position = vp * vec4(p, 1.0);
+      }`;
+    const fs = XR.gl2 ? `#version 300 es
+      precision mediump float;
+      in vec2 uv;
+      out vec4 color;
+      uniform sampler2D tex;
+      void main(){ color = vec4(texture(tex, uv).rgb, 1.0); }` : `
+      precision mediump float;
+      varying vec2 uv;
+      uniform sampler2D tex;
+      void main(){ gl_FragColor = vec4(texture2D(tex, uv).rgb, 1.0); }`;
+    const compile = (type, src)=>{
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src); gl.compileShader(sh);
+      if(!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+      return sh;
+    };
+    const prog = gl.createProgram();
+    gl.attachShader(prog, compile(gl.VERTEX_SHADER, vs));
+    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(prog);
+    if(!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+    return prog;
+  }
+
+  function onXRFrame(time, frame){
+    const session = frame.session;
+    const gl = XR.gl;
+    session.requestAnimationFrame(onXRFrame);
+
+    const pose = frame.getViewerPose(XR.refSpace);
+    if(!pose) return;
+
+    const layer = session.renderState.baseLayer;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+    gl.clearColor(0,0,0,0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST);
+
+    if(video && video.readyState >= 2){
+      gl.bindTexture(gl.TEXTURE_2D, XR.tex);
+      try{ gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video); }catch(e){ /* 视频未就绪 */ }
+    }
+
+    gl.useProgram(XR.program);
+    const posLoc = gl.getAttribLocation(XR.program, "pos");
+    gl.bindBuffer(gl.ARRAY_BUFFER, XR.buf);
+    gl.enableVertexAttribArray(posLoc);
+    gl.vertexAttribPointer(posLoc, 3, gl.FLOAT, false, 0, 0);
+
+    const vpLoc = gl.getUniformLocation(XR.program, "vp");
+    const offLoc = gl.getUniformLocation(XR.program, "offset");
+    const sizeLoc = gl.getUniformLocation(XR.program, "size");
+    gl.uniform3f(offLoc, 0, -0.1, -1.6);              // 前方 1.6m，略微低于视线
+    gl.uniform2f(sizeLoc, XR.size.x, XR.size.y);
+
+    for(const view of pose.views){
+      const vp = layer.getViewport(view);
+      gl.viewport(vp.x, vp.y, vp.width, vp.height);
+      // 相机姿态：view.transform.matrix 是 ref -> view 的变换，取其逆再乘投影
+      const inv = invert4(view.transform.matrix);
+      const m = mul4(view.projectionMatrix, inv);
+      gl.uniformMatrix4fv(vpLoc, false, m);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+    }
+  }
+
+  /* ---------- 4x4 列主序矩阵工具 ---------- */
+  function mul4(a, b){
+    const o = new Float32Array(16);
+    for(let c=0;c<4;c++){
+      for(let r=0;r<4;r++){
+        o[c*4+r] = a[r]*b[c*4] + a[4+r]*b[c*4+1] + a[8+r]*b[c*4+2] + a[12+r]*b[c*4+3];
+      }
+    }
+    return o;
+  }
+
+  function invert4(m){
+    const a00=m[0],a01=m[1],a02=m[2],a03=m[3],
+          a10=m[4],a11=m[5],a12=m[6],a13=m[7],
+          a20=m[8],a21=m[9],a22=m[10],a23=m[11],
+          a30=m[12],a31=m[13],a32=m[14],a33=m[15];
+    const b00=a00*a11-a01*a10, b01=a00*a12-a02*a10, b02=a00*a13-a03*a10,
+          b03=a01*a12-a02*a11, b04=a01*a13-a03*a11, b05=a02*a13-a03*a12,
+          b06=a20*a31-a21*a30, b07=a20*a32-a22*a30, b08=a20*a33-a23*a30,
+          b09=a21*a32-a22*a31, b10=a21*a33-a23*a31, b11=a22*a33-a23*a32;
+    let det = b00*b11 - b01*b10 + b02*b09 + b03*b08 - b04*b07 + b05*b06;
+    if(!det) return new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+    det = 1/det;
+    const o = new Float32Array(16);
+    o[0]=(a11*b11-a12*b10+a13*b09)*det;
+    o[1]=(a02*b10-a01*b11-a03*b09)*det;
+    o[2]=(a31*b05-a32*b04+a33*b03)*det;
+    o[3]=(a22*b04-a21*b05-a23*b03)*det;
+    o[4]=(a12*b08-a10*b11-a13*b07)*det;
+    o[5]=(a00*b11-a02*b08+a03*b07)*det;
+    o[6]=(a32*b02-a30*b05-a33*b01)*det;
+    o[7]=(a20*b05-a22*b02+a23*b01)*det;
+    o[8]=(a10*b10-a11*b08+a13*b06)*det;
+    o[9]=(a01*b08-a00*b10-a03*b06)*det;
+    o[10]=(a30*b04-a31*b02+a33*b00)*det;
+    o[11]=(a21*b02-a20*b04-a23*b00)*det;
+    o[12]=(a11*b07-a10*b09-a12*b06)*det;
+    o[13]=(a00*b09-a01*b07+a02*b06)*det;
+    o[14]=(a31*b01-a30*b03-a32*b00)*det;
+    o[15]=(a20*b03-a21*b01+a22*b00)*det;
+    return o;
+  }
+
+  boot();
+})();
+</script>
+</body>
+</html>

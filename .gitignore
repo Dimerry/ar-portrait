@@ -1,0 +1,38 @@
+# 构建产物
+target/
+app/target/
+**/*.rs.bk
+temp/
+
+# 运行数据
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# TLS 证书与私钥（内置 HTTPS 用，绝不入库）
+certs/
+*.pem
+*.key
+
+# 日志与本地配置
+*.log
+.env
+.env.*
+!.env.example
+
+# 编辑器/系统
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# 前端产物：由 scripts/build_web.sh 生成
+app/static/web/dist/
+
+# OpenCV.js 运行时（scripts/fetch_opencv.sh 生成，不入库）
+web/vendor/
+
+# 本地测试库/种子数据（不要入库）
+testdata/
+app/docker-compose.override.yml.disabled
