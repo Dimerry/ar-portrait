@@ -243,7 +243,7 @@ Android 客户端默认从 GitHub Releases 更新。自建迭代时：把 APK �
 
 > 本节写在 `main` 上，说明**实验分支（`experimental`）已修复、但主线尚未包含**的问题，以及主线当前仍存在的已知限制。
 > 约定：代码改动一律先提交、推送到 `experimental` 并验证，`main` 只通过合并实验分支更新；
-> 实验分支每修好一个影响主线用户的问题，就立即在本节「实验分支已修复」补一行（问题、影响、修复对应的 `exp<N>` 构件或提交），
+> 实验分支每修好一个影响主线用户的问题，就立即在本节「实验分支已修复」补一行（问题、影响、修复对应的实验版本如 `0.2.17-exp1` 或提交），
 > 随实验分支合入 `main` 后再移除。README 等纯文档更新可直接提交到 `main`（不算代码改动）。
 
 ### 尚未修复 / 已知限制
@@ -263,7 +263,7 @@ Android 客户端默认从 GitHub Releases 更新。自建迭代时：把 APK �
 
 | 问题 | 影响 | 修复（实验构件 / 提交） |
 |---|---|---|
-| <问题描述> | <触发条件 / 影响范围> | `0.2.16-exp<N>` / `<提交>` |
+| <问题描述> | <触发条件 / 影响范围> | `0.2.17-exp<N>` / `<提交>` |
 
 ### 想先试最新功能与修复？可以基于实验分支自行构建
 
@@ -286,7 +286,7 @@ docker compose up -d --build
 ```
 
 - 升级前先备份；回滚可用旧镜像（重建前的镜像 tag 保留为 `ar-portrait:<version>-prev` 或自行 `docker tag`）。
-- 实验构件按 `exp<N>` 命名（当前 `0.2.16` 对应 `exp118`），仅供自建尝鲜，不承接正式发布。
+- 实验版本 = 主线版本 + `0.0.1`，文件名带 `-exp<N>`（主线 `0.2.16` → `0.2.17-exp1`、`-exp2`……，`N` 每个版本从 1 开始）；仅供自建尝鲜，不承接正式发布。
 
 ## 分支与版本
 
@@ -294,11 +294,11 @@ docker compose up -d --build
 - `experimental`：实验分支，所有代码改动先提交并推送到这里；可随时 rebase / force-push / reset，不保证稳定或数据兼容，不承接发布，验证后再合回 main。
 - 例外：README「已知问题」等文档更新可直接提交到 `main`（仅文档，不含代码）。
 
-当前实验版本 `0.2.16`（`app/Cargo.toml` / `web/Cargo.toml`）。
+当前主线版本 `0.2.16`（`app/Cargo.toml` / `web/Cargo.toml`）；实验构建版本为 `0.2.17-exp<N>`（领先主线 `0.0.1`，`N` 从 1 开始）。
 
 ## 发布与镜像
 
-- 镜像：`ghcr.io/dimerry/ar-portrait`。推送 `v*` tag 后由 GitHub Actions 构建并推送，当前实验镜像 `0.2.16`，仅 `linux/amd64`。
+- 镜像：`ghcr.io/dimerry/ar-portrait`。推送 `v*` tag 后由 GitHub Actions 构建并推送，当前主线镜像 `0.2.16`，仅 `linux/amd64`。
 - 发布物：GitHub Release 记录镜像坐标与升级/备份说明，见 [Releases](https://github.com/Dimerry/ar-portrait/releases)。
 - CUPS、ffmpeg、libheif 已包含在镜像内。
 
