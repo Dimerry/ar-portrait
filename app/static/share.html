@@ -37,8 +37,16 @@
   #arScan .hud{position:fixed;left:0;right:0;top:0;z-index:3;padding:14px 16px;display:flex;align-items:center;gap:10px;
         background:linear-gradient(180deg,rgba(0,0,0,.72),transparent);color:#fff;font-size:13px}
   #arScan .hud b{font-weight:600;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  #arScan .hud button{border:1px solid rgba(255,255,255,.28);background:rgba(0,0,0,.35);color:#fff;
-        border-radius:999px;padding:7px 13px;font:inherit;cursor:pointer}
+  #arScan .acts{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+  #arScan .icon{width:38px;height:38px;border-radius:50%;border:1px solid rgba(255,255,255,.28);
+        background:rgba(0,0,0,.35);color:#fff;display:inline-flex;align-items:center;justify-content:center;
+        padding:0;font:inherit;cursor:pointer}
+  #arScan .icon:hover{background:rgba(0,0,0,.6)}
+  #arScan .icon.on{background:rgba(255,255,255,.2);border-color:rgba(255,255,255,.65)}
+  #arScan .icon svg{width:19px;height:19px}
+  #arScan .close{width:38px;height:38px;border-radius:50%;border:1px solid rgba(255,255,255,.28);
+        background:rgba(0,0,0,.35);color:#fff;font-size:24px;line-height:1;cursor:pointer;padding:0}
+  #arScan .close:hover{background:rgba(0,0,0,.6)}
   #arScan .tip{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:4;padding:8px 14px;
         border-radius:999px;background:rgba(20,22,26,.86);border:1px solid rgba(255,255,255,.16);color:#e9eef5;font-size:12.5px}
   #arScan .err{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:5;max-width:86vw;
@@ -89,10 +97,59 @@
     hud.className = "hud";
     const hb = document.createElement("b");
     hb.textContent = meta.title || "扫一扫";
+    const acts = document.createElement("div");
+    acts.className = "acts";
+    const flash = document.createElement("button");
+    flash.type = "button";
+    flash.className = "icon flash";
+    flash.title = "打开闪光灯";
+    flash.setAttribute("aria-label", "打开闪光灯");
+    flash.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M13 2L4 14h6l-1 8 9-12h-6l1-8z"/></svg>';
+    let torchOn = false;
+    flash.onclick = () => {
+      try {
+        const v = tracker && tracker.video;
+        const stream = v && v.srcObject;
+        if (!stream) return;
+        const track = stream.getVideoTracks()[0];
+        const caps = track.getCapabilities ? track.getCapabilities() : null;
+        if (!caps || caps.torch !== true) { status("当前设备不支持闪光灯"); return; }
+        torchOn = !torchOn;
+        track.applyConstraints({ advanced: [{ torch: torchOn }] }).then(() => {
+          flash.classList.toggle("on", torchOn);
+          flash.title = flash.getAttribute("aria-label") = torchOn ? "关闭闪光灯" : "打开闪光灯";
+          flash.innerHTML = '<svg viewBox="0 0 24 24" fill="' + (torchOn ? 'currentColor' : 'none') +
+            '" stroke="currentColor" stroke-width="1.8"><path d="M13 2L4 14h6l-1 8 9-12h-6l1-8z"/></svg>';
+        }).catch(() => { torchOn = false; status("闪光灯切换失败"); });
+      } catch (e) { status("闪光灯切换失败"); }
+    };
+    acts.appendChild(flash);
+    let muted = true;
+    if (meta.videoUrl) {
+      const mute = document.createElement("button");
+      mute.type = "button";
+      mute.className = "icon mute";
+      mute.title = "取消静音";
+      mute.setAttribute("aria-label", "取消静音");
+      const muteIcon = () => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">' +
+        '<path d="M4 9v6h4l5 4V5L8 9H4z"/>' + (muted ? '<path d="M17 9l4 6M21 9l-4 6"/>' : '<path d="M17 9a4 4 0 010 6M19.5 6.5a8 8 0 010 11"/>') + '</svg>';
+      mute.innerHTML = muteIcon();
+      mute.onclick = () => {
+        muted = !muted;
+        if (ov) ov.muted = muted;
+        mute.title = mute.getAttribute("aria-label") = muted ? "取消静音" : "静音";
+        mute.classList.toggle("on", !muted);
+        mute.innerHTML = muteIcon();
+      };
+      acts.appendChild(mute);
+    }
     const close = document.createElement("button");
     close.type = "button";
-    close.textContent = "退出";
-    hud.append(hb, close);
+    close.className = "close";
+    close.setAttribute("aria-label", "退出扫描");
+    close.textContent = "×";
+    acts.appendChild(close);
+    hud.append(hb, acts);
     const tip = document.createElement("div");
     tip.className = "tip";
     tip.textContent = "正在编译照片…";
@@ -147,6 +204,7 @@
       if (meta.videoUrl) {
         ov.src = meta.videoUrl;
         ov.loop = true;
+        ov.muted = true;
         ov.playsInline = true;
         ov.setAttribute("playsinline", "");
         ov.preload = "auto";
@@ -241,7 +299,6 @@
       if (mainVideo) mainVideo.pause();
       startScan(meta);
     };
-    acts.appendChild(scanBtn);
     const dlPhoto = document.createElement("a");
     dlPhoto.className = "btn";
     dlPhoto.href = meta.imageUrl;
@@ -256,6 +313,7 @@
       dlVideo.textContent = "下载视频";
       acts.appendChild(dlVideo);
     }
+    acts.appendChild(scanBtn);
 
     const brand = document.createElement("div");
     brand.className = "brand";
