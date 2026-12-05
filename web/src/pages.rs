@@ -215,7 +215,7 @@ pub fn PrintQueuePage(ctx: Ctx) -> impl IntoView {
             return;
         }
         scanning.set(true);
-        scan_msg.set(String::from("正在扫描局域网打印机，通常 30~45 秒（网段越多越久）…"));
+        scan_msg.set(String::from("正在扫描局域网打印机，通常几秒（指定网段更快）…"));
         scanned.set(Vec::new());
         let subnet: String = scan_subnet
             .get()

@@ -1762,10 +1762,10 @@ async fn http_title(host: &str, port: u16) -> Option<String> {
 ///
 /// 容器多为 bridge 网络，探测靠宿主机 NAT 出去，因此按「指定网段 → 已保存打印机网段
 /// → 本机网段 → 常见家用网段」取最多 6 个 /24。
-/// 单端口 700ms 超时、64 并发，每 IP 只探 3 个端口：5 个 /24 全是不响应 IP 时约 40 秒
-/// （此前 5 个端口实测 70 秒）。80 管理页与 54921 Brother 管理口已不再扫描，
-/// 名字仍对命中设备取 631/80 的网页标题。
-/// 网段可以用 `?subnet=192.168.1` 指定，指定时该网段排在最前。
+/// 每 IP 只探 3 个打印端口；默认 192 并发、300ms 超时，单个 /24 约 1~3 秒。
+/// 并发/超时可用 `AR_SCAN_CONCURRENCY` / `AR_SCAN_TIMEOUT_MS` 调整（USB 转网络
+/// 打印服务器建议 16 并发、800ms）。指定 `?subnet=192.168.1` 时只扫该网段，
+/// 不再追加常见网段兜底。
 pub async fn scan(
     State(st): State<AppState>,
     user: AuthUser,
@@ -1777,43 +1777,46 @@ pub async fn scan(
     let started = std::time::Instant::now();
 
     let local = local_v4();
+    let explicit = q.subnet.as_deref().and_then(parse_prefix);
     let mut prefixes: Vec<[u8; 3]> = Vec::new();
-    if let Some(p) = q.subnet.as_deref().and_then(parse_prefix) {
-        prefixes.push(p);
-    }
-    // 已配置的打印机所在网段优先扫（AR_PRINTER_HOST 常见就是打印机 IP）
-    if let Ok(h) = std::env::var("AR_PRINTER_HOST") {
-        if let Some(p) = parse_prefix(&h) {
-            prefixes.push(p);
-        }
-    }
-    // Web 里已连接的打印机网段也要优先扫：用户手动填过一次地址后，
-    // 下次自动扫描就不该再漏掉它所在的 /24。
     let rows = sqlx::query("SELECT host, port FROM printers")
         .fetch_all(&st.pool)
         .await?;
-    for r in &rows {
-        let host: String = r.get("host");
-        if let Some(p) = parse_prefix(&host) {
+    if let Some(p) = explicit {
+        // 指定网段时只扫这一个 /24：之前仍追加 4 个兜底网段，用户填了网段也要等 30 秒。
+        prefixes.push(p);
+    } else {
+        // 已配置的打印机所在网段优先扫（AR_PRINTER_HOST 常见就是打印机 IP）
+        if let Ok(h) = std::env::var("AR_PRINTER_HOST") {
+            if let Some(p) = parse_prefix(&h) {
+                prefixes.push(p);
+            }
+        }
+        // Web 里已连接的打印机网段也要优先扫：用户手动填过一次地址后，
+        // 下次自动扫描就不该再漏掉它所在的 /24。
+        for r in &rows {
+            let host: String = r.get("host");
+            if let Some(p) = parse_prefix(&host) {
+                prefixes.push(p);
+            }
+        }
+        if let Some(ip) = local {
+            let o = ip.octets();
+            // docker 默认网桥（172.17~172.31）扫了没意义，只会挤占名额
+            let docker_bridge = o[0] == 172 && (17..=31).contains(&o[1]);
+            if !docker_bridge {
+                prefixes.push([o[0], o[1], o[2]]);
+            }
+        }
+        // 常见家用网段兜底；只保留确定常见的，10.0.0.0/192.168.3.0 等交给 ?subnet= 指定
+        for p in [
+            [192u8, 168, 1],
+            [192, 168, 0],
+            [192, 168, 31],
+            [192, 168, 2],
+        ] {
             prefixes.push(p);
         }
-    }
-    if let Some(ip) = local {
-        let o = ip.octets();
-        // docker 默认网桥（172.17~172.31）扫了没意义，只会挤占名额
-        let docker_bridge = o[0] == 172 && (17..=31).contains(&o[1]);
-        if !docker_bridge {
-            prefixes.push([o[0], o[1], o[2]]);
-        }
-    }
-    // 常见家用网段兜底；只保留确定常见的，10.0.0.0/192.168.3.0 等交给 ?subnet= 指定
-    for p in [
-        [192u8, 168, 1],
-        [192, 168, 0],
-        [192, 168, 31],
-        [192, 168, 2],
-    ] {
-        prefixes.push(p);
     }
     let mut uniq: Vec<[u8; 3]> = Vec::new();
     for p in prefixes {
@@ -1822,6 +1825,17 @@ pub async fn scan(
         }
     }
     uniq.truncate(6);
+
+    let concurrency = std::env::var("AR_SCAN_CONCURRENCY")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(192)
+        .clamp(1, 512);
+    let timeout_ms = std::env::var("AR_SCAN_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(300)
+        .clamp(50, 5000);
 
     let mut targets: Vec<(String, u16)> = Vec::new();
     for p in &uniq {
@@ -1839,7 +1853,7 @@ pub async fn scan(
         .map(|(ip, port)| async move {
             let ok = matches!(
                 tokio::time::timeout(
-                    Duration::from_millis(700),
+                    Duration::from_millis(timeout_ms),
                     TcpStream::connect((ip.as_str(), port))
                 )
                 .await,
@@ -1851,7 +1865,7 @@ pub async fn scan(
                 None
             }
         })
-        .buffer_unordered(64)
+        .buffer_unordered(concurrency)
         .filter_map(|x| async move { x })
         .collect()
         .await;
@@ -1924,6 +1938,8 @@ pub async fn scan(
         "prefixes": uniq.iter().map(|p| format!("{}.{}.{}", p[0], p[1], p[2])).collect::<Vec<_>>(),
         "localIp": local.map(|ip| ip.to_string()),
         "elapsedMs": started.elapsed().as_millis() as u64,
+        "concurrency": concurrency,
+        "timeoutMs": timeout_ms,
     })))
 }
 

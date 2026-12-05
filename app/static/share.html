@@ -25,7 +25,25 @@
   a.btn{display:inline-flex;align-items:center;gap:6px;padding:10px 16px;border-radius:999px;
         background:var(--brand);border:1px solid var(--brand);color:#fff;text-decoration:none;
         font-size:13px;font-weight:550;box-shadow:0 8px 18px -10px rgba(37,99,235,.7)}
-  a.btn:active{filter:brightness(.95)}
+  a.btn:active,button.btn:active{filter:brightness(.95)}
+  button.btn{display:inline-flex;align-items:center;gap:6px;padding:10px 16px;border-radius:999px;
+        background:var(--brand);border:1px solid var(--brand);color:#fff;text-decoration:none;
+        font:inherit;font-size:13px;font-weight:550;box-shadow:0 8px 18px -10px rgba(37,99,235,.7);cursor:pointer}
+  button.btn.ghost{background:#fff;color:var(--brand);border-color:#c7d7ff;box-shadow:none}
+  #arScan{position:fixed;inset:0;z-index:50;background:#000;display:none;overflow:hidden;touch-action:none}
+  #arScan.on{display:block}
+  #arScan>video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000}
+  #arScan .ov{position:absolute;left:0;top:0;transform-origin:0 0;display:none;object-fit:cover;background:#000;z-index:2;pointer-events:none}
+  #arScan .hud{position:fixed;left:0;right:0;top:0;z-index:3;padding:14px 16px;display:flex;align-items:center;gap:10px;
+        background:linear-gradient(180deg,rgba(0,0,0,.72),transparent);color:#fff;font-size:13px}
+  #arScan .hud b{font-weight:600;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #arScan .hud button{border:1px solid rgba(255,255,255,.28);background:rgba(0,0,0,.35);color:#fff;
+        border-radius:999px;padding:7px 13px;font:inherit;cursor:pointer}
+  #arScan .tip{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:4;padding:8px 14px;
+        border-radius:999px;background:rgba(20,22,26,.86);border:1px solid rgba(255,255,255,.16);color:#e9eef5;font-size:12.5px}
+  #arScan .err{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:5;max-width:86vw;
+        padding:14px 16px;border-radius:12px;background:rgba(20,22,26,.94);color:#fecaca;font-size:13px;text-align:center}
+
   .err{max-width:420px;text-align:center;padding:26px;border-radius:16px;
        background:var(--card);border:1px solid var(--line);box-shadow:0 10px 30px -18px rgba(15,23,42,.25)}
   .err b{display:block;margin-bottom:8px;font-size:15px}
@@ -42,6 +60,7 @@
   "use strict";
   const token = location.pathname.split("/").filter(Boolean).pop();
   const root = document.getElementById("root");
+  let mainVideo = null;
 
   function fail(title, msg){
     // 统一用 DOM API 组装，避免服务端错误文案里的 HTML 被当作标记执行（XSS）
@@ -60,6 +79,115 @@
     const s = Math.round(ms / 1000);
     const m = Math.floor(s / 60);
     return m + ":" + String(s % 60).padStart(2, "0");
+  }
+
+  function startScan(meta){
+    const box = document.createElement("div");
+    box.id = "arScan";
+    box.className = "on";
+    const hud = document.createElement("div");
+    hud.className = "hud";
+    const hb = document.createElement("b");
+    hb.textContent = meta.title || "扫一扫";
+    const close = document.createElement("button");
+    close.type = "button";
+    close.textContent = "退出";
+    hud.append(hb, close);
+    const tip = document.createElement("div");
+    tip.className = "tip";
+    tip.textContent = "正在编译照片…";
+    box.append(hud, tip);
+    document.body.appendChild(box);
+
+    let tracker = null, ov = null, disposed = false;
+    const status = t => { tip.textContent = t || ""; };
+    const fail = msg => {
+      const e = document.createElement("div");
+      e.className = "err";
+      e.textContent = msg;
+      box.appendChild(e);
+      status("");
+    };
+    const cleanup = async () => {
+      if (disposed) return;
+      disposed = true;
+      try { if (ov) { ov.pause(); ov.removeAttribute("src"); ov.load(); } } catch (e) {}
+      try { if (tracker) tracker.dispose(); } catch (e) {}
+      box.remove();
+      if (mainVideo) mainVideo.play().catch(() => {});
+    };
+    close.onclick = cleanup;
+
+    (async () => {
+      const [sdk, compiler] = await Promise.all([
+        import("/next/tracear/index.js"),
+        import("/next/tracear/compiler.js"),
+      ]);
+      const img = await fetch(meta.imageUrl + (meta.imageUrl.indexOf("?") >= 0 ? "&" : "?") + "w=1024", { credentials: "same-origin" });
+      if (!img.ok) throw new Error("照片加载失败");
+      const compiled = await compiler.compileImage(await img.blob(), 512);
+      if (!compiled || !compiled.data || !compiled.data.length) throw new Error("照片编译失败");
+
+      tracker = await sdk.Tracear.create({
+        container: box,
+        targets: [compiled.data],
+        targetWidthsMeters: [1],
+        maxTracked: 1,
+        lostAfterMisses: 12,
+        videoConstraints: {
+          facingMode: { ideal: "environment" },
+          width: { ideal: 1280 },
+          height: { ideal: 720 }
+        }
+      });
+      if (disposed) { tracker.dispose(); return; }
+
+      ov = document.createElement(meta.videoUrl ? "video" : "img");
+      ov.className = "ov";
+      if (meta.videoUrl) {
+        ov.src = meta.videoUrl;
+        ov.loop = true;
+        ov.playsInline = true;
+        ov.setAttribute("playsinline", "");
+        ov.preload = "auto";
+      } else {
+        ov.src = meta.imageUrl;
+        ov.alt = meta.title || "";
+      }
+      box.appendChild(ov);
+      const mw = Math.max(1, compiled.width), mh = Math.max(1, compiled.height);
+      const draw = e => {
+        if (!ov || !e || !e.homography) return;
+        const H = e.homography;
+        const pw = e.processWidth, ph = e.processHeight;
+        const bw = box.clientWidth || innerWidth, bh = box.clientHeight || innerHeight;
+        if (!(pw > 0 && ph > 0)) return;
+        const sc = Math.max(bw / pw, bh / ph);
+        const dx = (bw - pw * sc) / 2, dy = (bh - ph * sc) / 2;
+        const h00 = H[0], h01 = H[1], h02 = H[2], h10 = H[3], h11 = H[4], h12 = H[5], h20 = H[6], h21 = H[7], h22 = H[8];
+        const a00 = sc * h00 + dx * h20, a01 = sc * h01 + dx * h21, a02 = sc * h02 + dx * h22;
+        const a10 = sc * h10 + dy * h20, a11 = sc * h11 + dy * h21, a12 = sc * h12 + dy * h22;
+        ov.style.width = mw + "px";
+        ov.style.height = mh + "px";
+        ov.style.transform = "matrix3d(" +
+          [a00, a10, 0, h20].join(",") + "," + [a01, a11, 0, h21].join(",") + ",0,0,1,0," +
+          [a02, a12, 0, h22].join(",") + ")";
+        ov.style.display = "block";
+      };
+      tracker.on("targetFound", () => { status("已识别，正在播放"); });
+      tracker.on("targetLost", () => { if (ov) ov.style.display = "none"; status("将画面对准这张照片"); });
+      tracker.on("update", draw);
+      tracker.on("error", e => status("TraceAR：" + (e && e.message ? e.message : e)));
+      await tracker.start();
+      if (disposed) { tracker.dispose(); return; }
+      if (meta.videoUrl) {
+        const p = ov.play();
+        if (p && p.catch) p.catch(() => { ov.muted = true; ov.play().catch(() => {}); });
+      }
+      status("将画面对准这张照片");
+    })().catch(e => {
+      if (!disposed) fail("扫一扫启动失败：" + (e && e.message ? e.message : e));
+    });
   }
 
   async function boot(){
@@ -84,6 +212,7 @@
       v.src = meta.videoUrl; v.poster = meta.imageUrl;
       v.controls = true; v.playsInline = true; v.setAttribute("playsinline","");
       v.preload = "metadata";
+      mainVideo = v;
       media.appendChild(v);
     }else{
       const i = document.createElement("img");
@@ -104,6 +233,15 @@
 
     const acts = document.createElement("div");
     acts.className = "acts";
+    const scanBtn = document.createElement("button");
+    scanBtn.type = "button";
+    scanBtn.className = "btn";
+    scanBtn.textContent = "扫一扫";
+    scanBtn.onclick = () => {
+      if (mainVideo) mainVideo.pause();
+      startScan(meta);
+    };
+    acts.appendChild(scanBtn);
     const dlPhoto = document.createElement("a");
     dlPhoto.className = "btn";
     dlPhoto.href = meta.imageUrl;
