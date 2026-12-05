@@ -114,7 +114,7 @@ AR_PUBLIC_URL=http://localhost:8090 \
 docker compose up -d --build
 ```
 
-缺前端产物时 `Dockerfile` 会在构建阶段直接报错，不会打出空壳镜像。CI 打 tag 时自动执行 OpenCV.js 下载与前端构建。
+缺前端产物时 `Dockerfile` 会在构建阶段直接报错，不会打出空壳镜像。CI 打 tag 时自动构建前端。
 
 ### 本地开发
 
