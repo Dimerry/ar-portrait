@@ -1,14 +1,17 @@
 # AR Portrait
 
-把纸质照片变成动态影像的家庭 AR 相册。上传照片与视频，排版打印成 4×6 实体照片，用设备端客户端（如 ar-portrait-Android）对准照片即可看到照片「活」起来。
+把纸质照片变成动态影像的家庭 AR 相册。上传照片与视频，排版打印成 4×6 实体照片，用设备端客户端（推荐 PhotonCamera-ar-portrait，或历史 ar-portrait-Android 1.3.0）对准照片即可看到照片「活」起来。
 
 服务端是单个 Rust 二进制：axum 提供 API，Leptos（CSR/WASM）提供 Web 界面，SQLite 存元数据，Docker 单容器交付。
 
 ## 相关项目
 
-本仓库是服务端 + Web 管理端，覆盖账号、作品、媒体、打印、家庭、分享与客户端分发。Web 端内置全屏扫描：浏览器摄像头采集 → TraceAR 图像跟踪 → 用 homography 把关联视频原位贴到实体照片上；iOS/Android 浏览器可用，SDK 约 95 KiB。设备端客户端仍提供更稳的连续跟踪与性能，本服务通过 `/api/v1`、`/api/app/*` 把素材、匹配与分发能力开放给包括 ar-portrait-Android 在内的任何客户端。
+本仓库是服务端 + Web 管理端，覆盖账号、作品、媒体、打印、家庭、分享与客户端分发。Web 端内置全屏扫描：浏览器摄像头采集 → TraceAR 图像跟踪 → 用 homography 把关联视频原位贴到实体照片上；iOS/Android 浏览器可用，SDK 约 95 KiB。设备端客户端仍提供更稳的连续跟踪与性能，本服务通过 `/api/v1`、`/api/app/*` 把素材、匹配与分发能力开放给包括 PhotonCamera-ar-portrait、ar-portrait-Android 在内的任何客户端。
 
-- [ar-portrait-Android](https://github.com/Dimerry/ar-portrait-Android)：原生 Android 客户端。`main` 主线连接本服务后获得完整功能（云端素材库、家庭、回收站、打印、本地 ORB 识别）；`offline` 分支是纯本地版本，不依赖本服务。
+- [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)：**后续推荐的 Android 客户端**。基于 Camera2，可探测公开与厂商隐藏相机 ID，直接切换超广角/主摄/长焦；包体明显更大，功能更多（LUT/色彩配方、不限张数高速连拍、多帧合成/超分辨率、多厂商动态照片、AI 虚化、幻影模式、AI 仿色、TraceAR 扫描/叠加）。
+- [ar-portrait-Android](https://github.com/Dimerry/ar-portrait-Android)：历史 Android 客户端。`main` 1.3.0 是**最后一个版本**，基于 CameraX，连接本服务后获得云端素材库、家庭、回收站、打印等功能；`offline` 1.3.0 起只做有限维护，是纯本地版本，不依赖本服务。
+
+> **Android 客户端状态（2026-12）**：`ar-portrait-Android` 主线已收尾，后续与 ar-portrait 配合使用请选 [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)。两者详细对比见 [Android 客户端版本比较](https://github.com/Dimerry/ar-portrait-Android#客户端版本比较)。
 
 两个仓库独立开发、独立发版，代码不混放：本仓库不含 Android 客户端代码，Android 仓库也不含本服务端与 Web 前端；Web 前端只在 `web/`，不是 Android 项目的一部分。
 
@@ -272,6 +275,8 @@ IPP 的 `media-col-database` 也对 4×6 给出了四边 margin=0 的条目；�
 
 Android 客户端默认从 GitHub Releases 更新。自建迭代时：把 APK 放进 `$AR_DATA_DIR/releases`，以管理员身份调用 `POST /api/v1/app/releases` 登记版本，再让客户端用 `AR_UPDATE_FEED_URL=http://<host>:8090/api/app/latest` 构建；具体步骤见 [ar-portrait-Android README](https://github.com/Dimerry/ar-portrait-Android#发布与更新)。
 
+> `ar-portrait-Android` 主线 1.3.0 已收尾，后续推荐使用 [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)。`/api/app/*` 仍对任何客户端开放，不绑定特定客户端。
+
 ## 已知问题
 
 > 本节写在 `main` 上，说明**实验分支（`experimental`）已修复、但主线尚未包含**的问题，以及主线当前仍存在的已知限制。
@@ -317,14 +322,14 @@ docker compose up -d --build
 ```
 
 - 升级前先备份；回滚可用旧镜像（重建前的镜像 tag 保留为 `ar-portrait:<version>-prev` 或自行 `docker tag`）。
-- 实验版本号 = 主线版本 + `0.0.1` 并带 `-exp<N>`（主线 `0.2.16` → `0.2.17-exp1`、`0.2.17-exp2`……，`N` 每个版本从 1 开始），文件名沿用该版本号；仅供自建尝鲜，不承接正式发布。
+- 实验版本号 = 主线版本 + `0.0.1` 并带 `-exp<N>`（主线 `0.2.17` → `0.2.18-exp1`、`0.2.18-exp2`……，`N` 每个版本从 1 开始），文件名沿用该版本号；仅供自建尝鲜，不承接正式发布。
 
 ## 分支与版本
 
 - `main`：稳定发布线，发布 tag 打在 main 上。**不接受直接提交或推送**；只通过合并验证过的 `experimental` 更新。README 等文档更新可直接提交到 `main`（不含代码）。
 - `experimental`：实验分支，所有代码改动先提交并推送到这里；可随时 rebase / force-push / reset，不保证稳定或数据兼容，不承接发布，验证后再合回 main。**功能改动提交到这里**
 
-当前主线版本 `0.2.16`（`app/Cargo.toml` / `web/Cargo.toml`）；实验构建版本为 `0.2.17-exp<N>`。
+当前主线版本 `0.2.17`（`app/Cargo.toml` / `web/Cargo.toml`）；下一个实验系列从 `0.2.18-exp1` 开始（当前未构建）。
 
 ## 发布与镜像
 
