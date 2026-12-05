@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use axum::extract::DefaultBodyLimit;
 use axum::http::{StatusCode, Uri};
-use axum::response::{Html, IntoResponse};
+use axum::response::IntoResponse;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde_json::json;
@@ -307,8 +307,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/api/v1/media/{name}", delete(routes::media::delete_upload))
         .route("/f/{name}", get(routes::media::serve))
-        // 兼容入口：/marker 承载打印版式与二维码，/play 是二维码扫码后的播放落地页。
-        .route("/play/{id}", get(play))
+        // 目标图页承载打印版式与二维码；播放页已下线。
         .route("/marker/{id}", get(routes::marker::page))
         .route("/s/{token}", get(routes::share::page))
         // 前端：/ 与 /next 均为 Leptos 壳（旧单文件壳已下线）
@@ -385,15 +384,6 @@ async fn main() -> anyhow::Result<()> {
         .await?;
     }
     Ok(())
-}
-
-/// AR 播放页（原生壳，WebXR 可用时提供 AR 模式）
-async fn play() -> impl IntoResponse {
-    // 页面内联了播放/返回逻辑，升级后必须让浏览器回源校验，避免继续用旧 HTML。
-    (
-        [(axum::http::header::CACHE_CONTROL, "no-cache")],
-        Html(include_str!("../static/play.html")),
-    )
 }
 
 /// 已决策：不保留旧 /api/* 兼容层。
