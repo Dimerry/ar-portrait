@@ -69,6 +69,11 @@ else
   exit 1
 fi
 
+# Web 端真扫图引擎：TraceAR（Rust/WASM）+ three.js 适配器。
+# 产物不进 git 的 dist，构建时复制；play.html 通过 /next/tracear/* 加载。
+mkdir -p "$OUT/tracear"
+cp -R "$WEB/tracear/." "$OUT/tracear/"
+
 # 浏览器 favicon / PWA 图标统一复用 Android 客户端 logo
 cp "$WEB/logo.png" "$OUT/logo.png"
 
