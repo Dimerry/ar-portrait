@@ -106,15 +106,7 @@
       if (!state) return;
       state.raf = requestAnimationFrame(tick);
       var now = performance.now();
-      if (state.t3) {
-        state.t3.update(now);
-        if (state.tracker) {
-          for (var i = 0; i < state.anchors.length; i++) {
-            var a = state.anchors[i];
-            if (a) a.visible = !!state.tracker.poseAt(i, now);
-          }
-        }
-      }
+      if (state.t3) state.t3.update(now);
       if (state.renderer && state.scene && state.t3) {
         state.renderer.render(state.scene, state.t3.camera);
       }
@@ -150,7 +142,7 @@
     var s = {
       camera: camera, container: container, raw: raw, compiled: [],
       tracker: null, renderer: null, scene: null, t3: null,
-      video: null, texture: null, material: null, anchors: [],
+      video: null, videoCanvas: null, videoCtx: null, texture: null, material: null, anchors: [],
       active: -1, locked: false, raf: 0, disposed: false
     };
     state = s;
@@ -215,7 +207,7 @@
       ov.playsInline = true;
       ov.setAttribute('playsinline', '');
       ov.preload = 'auto';
-      ov.style.cssText = 'position:absolute;width:1px;height:1px;opacity:0;pointer-events:none';
+      ov.style.cssText = 'position:absolute;width:2px;height:2px;left:-20px;top:-20px;opacity:0.01;pointer-events:none';
       container.appendChild(ov);
       s.video = ov;
       s.texture = new THREE.VideoTexture(ov);
@@ -247,7 +239,9 @@
           ov.dataset.targetId = c.target.id;
           ov.src = c.target.videoUrl;
           ov.muted = scanMuted;
-          var apply = function () { applyCrop(c.aspect); };
+          var apply = function () {
+            applyCrop(c.aspect);
+          };
           ov.addEventListener('loadedmetadata', apply, { once: true });
           applyCrop(c.aspect);
           var p = ov.play();
