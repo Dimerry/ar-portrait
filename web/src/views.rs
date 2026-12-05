@@ -2701,33 +2701,6 @@ fn js_error_text(e: &JsValue) -> String {
         .unwrap_or_else(|| format!("{e:?}"))
 }
 
-async fn open_camera(environment: bool) -> Result<web_sys::MediaStream, String> {
-    let media = window()
-        .navigator()
-        .media_devices()
-        .map_err(|_| "当前浏览器不支持摄像头".to_string())?;
-    let constraints = web_sys::MediaStreamConstraints::new();
-    let track = web_sys::MediaTrackConstraints::new();
-    if environment {
-        track.set_facing_mode(&JsValue::from_str("environment"));
-    }
-    // 尽量申请 1080p 采集；显示层不再额外压缩，画质由摄像头直接决定。
-    track.set_width(&JsValue::from_f64(1920.0));
-    track.set_height(&JsValue::from_f64(1080.0));
-    track.set_frame_rate(&JsValue::from_f64(30.0));
-    constraints.set_video_media_track_constraints(&track);
-    constraints.set_audio_bool(false);
-    let promise = media
-        .get_user_media_with_constraints(&constraints)
-        .map_err(|e| js_error_text(&e))?;
-    let value = JsFuture::from(promise)
-        .await
-        .map_err(|e| js_error_text(&e))?;
-    value
-        .dyn_into::<web_sys::MediaStream>()
-        .map_err(|_| "摄像头返回了无法识别的数据流".to_string())
-}
-
 /// 全屏摄像头扫描：从服务端加载目标，使用本地 ORB 做识别与跟踪。
 /// 默认隐藏所有控制层；长按画面显示控制层，再长按退出，浏览器返回也可退出。
 #[component]
