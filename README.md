@@ -312,7 +312,7 @@ docker compose up -d --build
 
 ## 发布与镜像
 
-- 镜像：`ghcr.io/dimerry/ar-portrait`。推送 `v*` tag 后由 GitHub Actions 构建并推送，当前主线镜像 `0.2.16`，仅 `linux/amd64`。
+- 镜像：`ghcr.io/dimerry/ar-portrait`。推送 `v*` tag 后由 GitHub Actions 构建并推送，当前主线镜像 `0.2.17`，仅 `linux/amd64`。
 - 发布物：GitHub Release 记录镜像坐标与升级/备份说明，见 [Releases](https://github.com/Dimerry/ar-portrait/releases)。
 - CUPS、ffmpeg、libheif 已包含在镜像内。
 
