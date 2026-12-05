@@ -54,10 +54,30 @@
     });
   }
 
+  function updateMediaOrientation() {
+    if (!state || !state.media || !state.container) return;
+    var box = state.container;
+    var bw = box.clientWidth || window.innerWidth;
+    var bh = box.clientHeight || window.innerHeight;
+    var m = state.media;
+    if (bh > bw) {
+      // 手机竖屏：摄像头原始帧是横的，整层旋转 -90°，让背景、AR 平面和取景一致。
+      m.style.width = bh + 'px';
+      m.style.height = bw + 'px';
+      m.style.transform = 'translate(-50%, -50%) rotate(-90deg)';
+      m.dataset.rotated = '1';
+    } else {
+      m.style.width = bw + 'px';
+      m.style.height = bh + 'px';
+      m.style.transform = 'translate(-50%, -50%)';
+      m.dataset.rotated = '0';
+    }
+  }
+
   function layout() {
     if (!state || !state.tracker || !state.tracker.video) return;
     var v = state.tracker.video;
-    var box = state.container;
+    var box = state.media || state.container;
     var bw = box.clientWidth || window.innerWidth;
     var bh = box.clientHeight || window.innerHeight;
     // 摄像头铺满取景框（cover）；多出来的画面由投影矩阵按同一个 cover 变换裁掉，
@@ -78,7 +98,7 @@
     if (!state || !state.tracker || !state.t3) return;
     var intr = state.tracker.intrinsics && state.tracker.intrinsics();
     if (!intr || !(intr.width > 0) || !(intr.height > 0)) return;
-    var box = state.container;
+    var box = state.media || state.container;
     var bw = box.clientWidth || window.innerWidth;
     var bh = box.clientHeight || window.innerHeight;
     if (bw <= 0 || bh <= 0) return;
@@ -166,7 +186,7 @@
     if (camera) camera.style.display = 'none';
     var s = {
       camera: camera, container: container, raw: raw, compiled: [],
-      tracker: null, renderer: null, scene: null, t3: null,
+      tracker: null, media: null, renderer: null, scene: null, t3: null,
       video: null, videoCanvas: null, videoCtx: null, texture: null, material: null, anchors: [],
       active: -1, locked: false, raf: 0, disposed: false
     };
@@ -211,16 +231,24 @@
 
       s.compiled = compiled;
       setStatus('启动摄像头…');
+      var media = document.createElement('div');
+      media.style.cssText = 'position:absolute;left:50%;top:50%;transform-origin:50% 50%;overflow:hidden;background:#000';
+      container.appendChild(media);
+      s.media = media;
+      updateMediaOrientation();
       var tracker = await sdk.Tracear.create({
-        container: container,
+        container: media,
         targets: compiled.map(function (c) { return c.data; }),
         targetWidthsMeters: compiled.map(function () { return 1; }),
         maxTracked: 1,
         lostAfterMisses: 12,
         videoConstraints: {
           facingMode: { ideal: 'environment' },
+          // 手机竖屏取景：明确要 9:16，否则部分 Android Chrome 会给
+          // 1280x720 的横屏流，再用 cover 铺满竖屏就会放大 3 倍多。
           width: { ideal: 720 },
-          height: { ideal: 1280 }
+          height: { ideal: 1280 },
+          aspectRatio: { ideal: 9 / 16 }
         }
       });
       if (state !== s) { tracker.dispose(); return; }
@@ -233,7 +261,7 @@
       ov.setAttribute('playsinline', '');
       ov.preload = 'auto';
       ov.style.cssText = 'position:absolute;width:2px;height:2px;left:-20px;top:-20px;opacity:0.01;pointer-events:none';
-      container.appendChild(ov);
+      media.appendChild(ov);
       s.video = ov;
       s.texture = new THREE.VideoTexture(ov);
       s.texture.colorSpace = THREE.SRGBColorSpace;
@@ -300,7 +328,7 @@
       renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
       renderer.domElement.style.position = 'absolute';
       renderer.domElement.style.pointerEvents = 'none';
-      container.appendChild(renderer.domElement);
+      media.appendChild(renderer.domElement);
       s.renderer = renderer;
 
       // 目标数据已传入 worker，释放主线程的副本。
@@ -308,8 +336,8 @@
       layout();
       tracker.video.addEventListener('loadedmetadata', layout);
       tracker.video.addEventListener('resize', layout);
-      window.addEventListener('resize', layout);
-      window.addEventListener('orientationchange', function () { setTimeout(layout, 250); });
+      window.addEventListener('resize', function () { updateMediaOrientation(); layout(); });
+      window.addEventListener('orientationchange', function () { setTimeout(function () { updateMediaOrientation(); layout(); }, 250); });
       startLoop();
       setStatus('将画面对准作品…');
       setArStatus('TraceAR · 搜索中');
@@ -361,7 +389,15 @@
   window.__ARScanDebug = function () {
     if (!state || !state.tracker) return null;
     var m = state.tracker.poseAt(0, performance.now());
-    return { locked: state.locked, active: state.active, pose: m ? Array.from(m) : null };
+    var v = state.tracker.video;
+    var stream = v && v.srcObject;
+    var track = stream && stream.getVideoTracks ? stream.getVideoTracks()[0] : null;
+    var settings = track && track.getSettings ? track.getSettings() : null;
+    var label = track ? track.label : '';
+    return { locked: state.locked, active: state.active, pose: m ? Array.from(m) : null,
+      video: [v && v.videoWidth, v && v.videoHeight], settings: settings, label: label,
+      intrinsics: state.tracker.intrinsics ? state.tracker.intrinsics() : null,
+      canvas: state.renderer ? [state.renderer.domElement.width, state.renderer.domElement.height] : null };
   };
   window.ARScanHasTargets = function () { return !!(state && state.compiled && state.compiled.length); };
 
