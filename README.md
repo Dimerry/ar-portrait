@@ -23,10 +23,9 @@
 | 媒体 | 流式上传（不整包进内存）、magic bytes 校验真实类型、HTTP Range 断点读取；**HEIC 入库即转 JPEG**（libheif `heif-convert`）；**动态照片自动拆成照片+视频**（抽出内嵌 MP4，见 `docs/20`）；视频转 H.264（ffmpeg）；上传文件按 `uploads` 表记录归属，建条目/补挂视频只能引用本人上传的文件（旧数据按作品 owner 回填） |
 | 打印 | 4×6 单片打印、2～9 张拼版；按打印机记录自动建 CUPS 队列（内置 cupsd 或外部 CUPS）；连接时读取 IPP 型号/状态；按 IPP/Socket 走网络，USB 打印机需先在网络侧转成 IPP/Socket；失败重试、打印记录留档 |
 | 打印版式 | 目标图版式生成（含标题与识别图），支持单片与拼版两种出图 |
-| AR 播放 | 浏览器端原生 JS 播放页，支持手势与陀螺仪视差；分享页可免登录查看目标图 |
 | 家庭 | 家庭组共享作品，按成员权限隔离 |
 | 分享 | 生成带时效的分享链接与二维码，对外地址由 `AR_PUBLIC_URL` 决定 |
-| 目标识别 | 浏览器 OpenCV.js ORB / 原生客户端本地特征匹配；不依赖外部模型 |
+| 目标识别 | 浏览器 TraceAR 图像跟踪 / Android 客户端 TraceAR native；不依赖外部模型 |
 | 客户端分发 | App 版本与最低版本管控，`/api/app/latest` 与 `/api/app/download/{name}` 提供客户端下载（Android 客户端自 1.0.50 起默认改用 GitHub Releases；自建迭代可让客户端指向 `/api/app/latest`，见 Android README） |
 | 运维 | `/healthz` 存活、`/readyz` 就绪（数据库与目录检查）、存储用量、衍生缓存清理、残留任务巡检回收 |
 | 部署 | 默认 HTTP `8090`；上传证书后同时监听 HTTPS `8091`，也可继续由反向代理终结 TLS；见「系统 → 网络与 HTTPS」 |
@@ -43,7 +42,7 @@
                  │      ├─ items  作品与回收站         ┌─ SQLite (WAL, ar-portrait.db) │
                  │      ├─ media  流式上传 / Range 读   │                              │
                  │      ├─ print  队列 / 拼版 / CUPS    └─ media 目录（原图、衍生图、视频）│
-                 │      └─ static Leptos CSR 产物 + AR 播放页（原生 JS）                    │
+                 │      └─ static Leptos CSR 产物 + 目标图 / 分享页                          │
                  └──────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -65,7 +64,7 @@
 │   │   ├── transcode.rs 转码与任务回收
 │   │   └── routes/      各业务路由（items/media/print/printers/families/share/ai/system/app/web/health）
 │   ├── migrations/      SQLx 迁移脚本（按序执行，启动时自动跑）
-│   ├── static/          AR 播放页、分享页、前端 dist（构建生成，不入库）
+│   ├── static/          目标图页、分享页、前端 dist（构建生成，不入库）
 │   ├── Dockerfile
 │   └── docker-compose.yml
 ├── web/                 Leptos 前端源码（CSR）

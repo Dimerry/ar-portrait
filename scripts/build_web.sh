@@ -64,7 +64,7 @@ fi
 cp "$WEB/scan-tracear.js" "$OUT/scan-tracear.js"
 
 # Web 端扫图引擎：TraceAR（Rust/WASM）。
-# 产物不进 git 的 dist，构建时复制；play.html 通过 /next/tracear/* 加载。
+# 产物不进 git 的 dist，构建时复制；扫描页通过 /next/tracear/* 加载。
 mkdir -p "$OUT/tracear"
 cp -R "$WEB/tracear/." "$OUT/tracear/"
 
