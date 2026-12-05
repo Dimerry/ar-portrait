@@ -277,7 +277,7 @@
       await tracker.start();
       if (state !== s) return;
 
-      // 底层环境视频：用同一路相机的 cover 画面填满黑边，稍微压暗/模糊，
+      // 底层环境视频：用同一路相机的 cover 实景画面填满黑边，
       // 不参与 AR 投影；AR 只使用上面的 contain 前景。
       try {
         var bg = document.createElement('video');
@@ -287,7 +287,7 @@
         bg.autoplay = true;
         bg.srcObject = tracker.video.srcObject;
         bg.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover;' +
-          'filter:blur(14px) brightness(.55);transform:scale(1.08);pointer-events:none;z-index:0';
+          'pointer-events:none;z-index:0';
         media.insertBefore(bg, media.firstChild);
         s.bg = bg;
         bg.play().catch(function () {});
