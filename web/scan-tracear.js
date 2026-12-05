@@ -57,25 +57,47 @@
   function layout() {
     if (!state || !state.tracker || !state.tracker.video) return;
     var v = state.tracker.video;
-    var vw = v.videoWidth || 0, vh = v.videoHeight || 0;
-    if (!vw || !vh) return;
     var box = state.container;
     var bw = box.clientWidth || window.innerWidth;
     var bh = box.clientHeight || window.innerHeight;
-    var s = Math.min(bw / vw, bh / vh);
-    var w = Math.max(2, Math.round(vw * s));
-    var h = Math.max(2, Math.round(vh * s));
-    var left = Math.round((bw - w) / 2);
-    var top = Math.round((bh - h) / 2);
+    // 摄像头铺满取景框（cover）；多出来的画面由投影矩阵按同一个 cover 变换裁掉，
+    // 这样 AR 叠加和背景是同一个取景范围，不会只剩中间一条视频、周围全黑。
     Object.assign(v.style, {
-      left: left + 'px', top: top + 'px', width: w + 'px', height: h + 'px',
-      objectFit: 'fill', background: '#000'
+      left: '0px', top: '0px', width: '100%', height: '100%',
+      objectFit: 'cover', background: '#000'
     });
     if (state.renderer) {
       var c = state.renderer.domElement;
-      Object.assign(c.style, { left: left + 'px', top: top + 'px', width: w + 'px', height: h + 'px' });
-      state.renderer.setSize(w, h, false);
+      Object.assign(c.style, { left: '0px', top: '0px', width: '100%', height: '100%' });
+      state.renderer.setSize(bw, bh, false);
     }
+    applyCoverProjection();
+  }
+
+  function applyCoverProjection() {
+    if (!state || !state.tracker || !state.t3) return;
+    var intr = state.tracker.intrinsics && state.tracker.intrinsics();
+    if (!intr || !(intr.width > 0) || !(intr.height > 0)) return;
+    var box = state.container;
+    var bw = box.clientWidth || window.innerWidth;
+    var bh = box.clientHeight || window.innerHeight;
+    if (bw <= 0 || bh <= 0) return;
+    var scale = Math.max(bw / intr.width, bh / intr.height);
+    var dw = intr.width * scale;
+    var dh = intr.height * scale;
+    var dx = (bw - dw) / 2;
+    var dy = (bh - dh) / 2;
+    var near = 0.01, far = 100;
+    var p = state.t3.camera.projectionMatrix.elements;
+    p.fill(0);
+    p[0] = 2 * intr.fx * scale / bw;
+    p[5] = 2 * intr.fy * scale / bh;
+    p[8] = 2 * dx / bw + 2 * intr.cx * scale / bw - 1;
+    p[9] = 1 - 2 * dy / bh - 2 * intr.cy * scale / bh;
+    p[10] = -(far + near) / (far - near);
+    p[11] = -1;
+    p[14] = -2 * far * near / (far - near);
+    state.t3.camera.projectionMatrixInverse.copy(state.t3.camera.projectionMatrix).invert();
   }
 
   function applyCrop(markerAspect) {
@@ -106,7 +128,10 @@
       if (!state) return;
       state.raf = requestAnimationFrame(tick);
       var now = performance.now();
-      if (state.t3) state.t3.update(now);
+      if (state.t3) {
+        state.t3.update(now);
+        applyCoverProjection();
+      }
       if (state.renderer && state.scene && state.t3) {
         state.renderer.render(state.scene, state.t3.camera);
       }
@@ -333,6 +358,11 @@
 
   window.ARScanStop = stop;
   window.ARScanLocked = function () { return !!(state && state.locked); };
+  window.__ARScanDebug = function () {
+    if (!state || !state.tracker) return null;
+    var m = state.tracker.poseAt(0, performance.now());
+    return { locked: state.locked, active: state.active, pose: m ? Array.from(m) : null };
+  };
   window.ARScanHasTargets = function () { return !!(state && state.compiled && state.compiled.length); };
 
   window.addEventListener('pointerdown', function () {
