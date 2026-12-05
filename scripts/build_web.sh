@@ -48,7 +48,6 @@ else
     <link rel="apple-touch-icon" href="${PUBLIC_URL}logo.png" />
     <link rel="stylesheet" href="${PUBLIC_URL}style.css" />
     <link rel="modulepreload" href="${PUBLIC_URL}ar-portrait-web.js" />
-    <script type="importmap">{"imports":{"three":"${PUBLIC_URL}tracear/three.module.min.js"}}</script>
     <script src="${PUBLIC_URL}scan-tracear.js"></script>
   </head>
   <body>
@@ -61,15 +60,10 @@ else
 HTML
 fi
 
-# Web 扫描跟踪：scan-tracear.js（TraceAR/WASM）；旧的 scan.js 保留但不再加载
+# Web 扫描跟踪：TraceAR（Rust/WASM），扫描覆盖视频用 homography 直接贴。
 cp "$WEB/scan-tracear.js" "$OUT/scan-tracear.js"
-# 旧本地 ORB 版仍随产物复制，方便回退（play/scan 不再默认加载）
-if [ -f "$WEB/scan.js" ]; then cp "$WEB/scan.js" "$OUT/scan.js"; fi
-if [ -f "$WEB/vendor/opencv.js" ]; then
-  cp "$WEB/vendor/opencv.js" "$OUT/opencv.js"
-fi
 
-# Web 端真扫图引擎：TraceAR（Rust/WASM）+ three.js 适配器。
+# Web 端扫图引擎：TraceAR（Rust/WASM）。
 # 产物不进 git 的 dist，构建时复制；play.html 通过 /next/tracear/* 加载。
 mkdir -p "$OUT/tracear"
 cp -R "$WEB/tracear/." "$OUT/tracear/"

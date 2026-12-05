@@ -1,6 +1,6 @@
 /* 网页版扫描：TraceAR 图像跟踪 + 单应矩阵直接贴视频。
  *
- * 不再用 three.js 相机投影，避免“相机 cover 裁切”和“3D 投影”两套坐标
+ * 不再用 3D 相机投影，避免“相机 cover 裁切”和“3D 投影”两套坐标
  * 对不上：TraceAR 的 update 事件直接给 marker px -> 处理帧 px 的 homography，
  * 把它和视频显示用的 cover 变换合成后写成 CSS matrix3d，视频四角就严格
  * 落在实体照片四角上。摄像头本身铺满取景框（实景背景）。
@@ -176,6 +176,7 @@
     var s = state;
     state = null;
     if (!s) return;
+    if (s.resizeHandler) window.removeEventListener('resize', s.resizeHandler);
     try { if (s.ov) { s.ov.pause(); s.ov.removeAttribute('src'); s.ov.load(); s.ov.remove(); } } catch (e) {}
     try { if (s.tracker) s.tracker.dispose(); } catch (e) {}
     setArStatus('');
@@ -192,7 +193,7 @@
     // ScanOverlay 不再预先开摄像头；这个参数只为兼容旧接口。
     if (camera) camera.style.display = 'none';
     var s = {
-      camera: camera, container: container, raw: raw, compiled: [],
+      container: container, raw: raw, compiled: [],
       tracker: null, ov: null, active: -1, locked: false, disposed: false,
       smooth: null, quadIndex: -1
     };
@@ -299,7 +300,8 @@
       layoutCamera();
       tracker.video.addEventListener('loadedmetadata', layoutCamera);
       tracker.video.addEventListener('resize', layoutCamera);
-      window.addEventListener('resize', layoutCamera);
+      s.resizeHandler = layoutCamera;
+      window.addEventListener('resize', s.resizeHandler);
       compiled.forEach(function (c) { c.data = null; });
       setStatus('将画面对准作品…');
       setArStatus('TraceAR · 搜索中');
@@ -343,17 +345,6 @@
   window.ARScanStop = stop;
   window.ARScanLocked = function () { return !!(state && state.locked); };
   window.ARScanHasTargets = function () { return !!(state && state.compiled && state.compiled.length); };
-  window.__ARScanDebug = function () {
-    if (!state || !state.tracker) return null;
-    var v = state.tracker.video;
-    var stream = v && v.srcObject;
-    var t = stream && stream.getVideoTracks ? stream.getVideoTracks()[0] : null;
-    return { locked: state.locked, active: state.active,
-      video: [v && v.videoWidth, v && v.videoHeight],
-      settings: t && t.getSettings ? t.getSettings() : null, label: t ? t.label : '',
-      overlay: state.ov ? state.ov.style.transform : null };
-  };
-
   window.addEventListener('pointerdown', function () {
     if (state && state.ov) state.ov.play().catch(function () {});
   }, { passive: true });

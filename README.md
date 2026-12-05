@@ -71,7 +71,6 @@
 ├── web/                 Leptos 前端源码（CSR）
 ├── scripts/
 │   ├── build_web.sh     构建前端并落到 app/static/web/dist
-│   ├── fetch_opencv.sh  下载网页扫描跟踪用的 OpenCV.js
 │   └── migrate_legacy.py 历史数据导入工具
 ├── deploy/              拉取镜像的 compose 模板与 .env 示例
 ├── docs/                设计与运维文档
@@ -109,8 +108,7 @@ docker logs ar-portrait | grep -i admin   # 密码写入 /data/initial-admin-pas
 前端产物不入库（体积大、可复现），`docker build` 前要先准备好：
 
 ```bash
-bash scripts/fetch_opencv.sh   # 下载 web/vendor/opencv.js（网页扫描跟踪用，约 11 MiB）
-bash scripts/build_web.sh      # Leptos → WASM，生成 app/static/web/dist（会带上 scan.js / opencv.js）
+bash scripts/build_web.sh      # Leptos → WASM，生成 app/static/web/dist（会带上 scan-tracear.js）
 cd app
 AR_DATA_HOST=/srv/ar-portrait/data \
 AR_PUBLIC_URL=http://localhost:8090 \
@@ -122,10 +120,9 @@ docker compose up -d --build
 ### 本地开发
 
 ```bash
-# 前端（网页扫描需要 OpenCV.js）
+# 前端
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130
-bash scripts/fetch_opencv.sh
 bash scripts/build_web.sh
 
 # 后端
@@ -290,7 +287,6 @@ cd ar-portrait
 git checkout experimental
 
 # 前端产物不入库，构建镜像前必须先构建
-bash scripts/fetch_opencv.sh
 bash scripts/build_web.sh
 
 cd app
@@ -335,7 +331,7 @@ docker compose up -d --build
 | [libheif](https://github.com/strukturag/libheif) | HEIC 解码 | LGPL-3.0 |
 | [CUPS](https://github.com/OpenPrinting/cups) | 打印队列 | Apache-2.0 |
 | [tini](https://github.com/krallin/tini) | 容器 PID 1 | MIT |
-| [OpenCV.js](https://github.com/opencv/opencv) | 网页扫描的 ORB / 单应跟踪 | Apache-2.0 |
+| [TraceAR](https://github.com/CagKebabi/TraceAR) | 网页扫描的图像跟踪 / 6DoF 位姿 | MIT |
 | [打印边框字体](app/fonts/LICENSES.md)（Gen 系列、Nowar、Source Han Serif、Unifont、峨山碑体） | 打印边框文字 | SIL OFL 1.1、GPLv2+（字体例外）、免费商用授权 |
 
 ## 许可证

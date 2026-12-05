@@ -46,26 +46,10 @@
   #ref img{width:100%;display:block;pointer-events:none}
   #ref .bar{position:absolute;left:0;right:0;bottom:0;padding:3px 6px;font-size:10.5px;
             color:#fff;background:rgba(0,0,0,.55);backdrop-filter:blur(4px);pointer-events:none}
-  #scan{position:fixed;inset:0;z-index:8;background:#000;display:none;overflow:hidden;touch-action:none}
-  #scan.on{display:block}
-  #scan video{position:absolute;display:block;background:#000}
-  #scan canvas{position:absolute;display:block;pointer-events:none}
-  #scanHud{position:fixed;inset:0;z-index:9;display:none;pointer-events:none}
-  #scanHud.on{display:block}
-  #scanExit{position:absolute;top:calc(14px + env(safe-area-inset-top));left:16px;pointer-events:auto}
-  #scanTip{position:absolute;left:50%;bottom:calc(28px + env(safe-area-inset-bottom));
-           transform:translateX(-50%);max-width:86vw;text-align:center;white-space:nowrap;
-           padding:8px 14px;border-radius:999px;background:rgba(20,22,26,.86);
-           border:1px solid rgba(255,255,255,.16);color:#e9eef5;font-size:12.5px;
-           opacity:0;transition:opacity .2s}
-  #scanTip.show{opacity:1}
   #xr{position:fixed;inset:0;display:none;z-index:9;background:#000}
   #xr canvas{width:100%;height:100%;display:block}
   @media (display-mode: fullscreen){ header,footer{display:none} }
 </style>
-<script type="importmap">
-{"imports":{"three":"/next/tracear/three.module.min.js"}}
-</script>
 </head>
 <body>
 
@@ -74,7 +58,6 @@
   <span class="sp"></span>
   <button class="chip" id="gyroBtn" hidden>视差</button>
   <button class="chip" id="refBtn" hidden>对照</button>
-  <button class="chip" id="scanBtn" hidden>扫图</button>
   <button class="chip" id="xrBtn" hidden>AR 模式</button>
   <a class="chip" id="markerBtn" hidden>目标图</a>
   <a class="chip" id="back" href="/">返回</a>
@@ -82,8 +65,6 @@
 
 <div id="stage"></div>
 <div id="xr"><canvas id="xrCanvas"></canvas></div>
-<div id="scan"></div>
-<div id="scanHud"><button class="chip" id="scanExit">退出扫图</button><div id="scanTip"></div></div>
 <div class="tip" id="tip"></div>
 <div id="ref"><img id="refImg" alt="对照"><div class="bar">对照 · 可拖动</div></div>
 
@@ -132,8 +113,6 @@
     }
     $("#title").textContent = item.title || "AR 播放";
     const stage = $("#stage");
-    $("#scanBtn").hidden = false;
-    $("#scanBtn").onclick = ()=>{ Scan.on || Scan.starting ? stopScan() : startScan(); };
 
     if(item.videoName){
       video = document.createElement("video");
@@ -298,214 +277,6 @@
     }
 
     btn.onclick = ()=>{ on ? disable() : enable(); };
-  }
-
-  /* ---------------- 真扫图：TraceAR 目标图跟踪 + 透视贴视频 ---------------- */
-  const Scan = {
-    on:false, starting:false, tracker:null, renderer:null, scene:null, t3:null,
-    video:null, texture:null, markerAspect:1, raf:0, bound:false, found:false
-  };
-
-  function scanTip(text, ms){
-    const el = $("#scanTip");
-    if(!el) return;
-    el.textContent = text || "";
-    el.classList.toggle("show", !!text);
-    clearTimeout(el._h);
-    if(text && ms !== 0) el._h = setTimeout(()=>el.classList.remove("show"), ms || 2600);
-  }
-
-  function fitScanVideo(){
-    const box = $("#scan"), tr = Scan.tracker;
-    if(!box || !tr || !tr.video) return;
-    const v = tr.video;
-    const vw = v.videoWidth || 0, vh = v.videoHeight || 0;
-    if(vw <= 0 || vh <= 0) return;
-    const bw = box.clientWidth || innerWidth, bh = box.clientHeight || innerHeight;
-    const s = Math.min(bw / vw, bh / vh);
-    const w = Math.max(2, Math.round(vw * s)), h = Math.max(2, Math.round(vh * s));
-    const left = Math.round((bw - w) / 2), top = Math.round((bh - h) / 2);
-    Object.assign(v.style, {
-      left: left + "px", top: top + "px", width: w + "px", height: h + "px",
-      objectFit: "fill", background: "#000"
-    });
-    if(Scan.renderer){
-      const c = Scan.renderer.domElement;
-      Object.assign(c.style, { left: left + "px", top: top + "px", width: w + "px", height: h + "px" });
-      Scan.renderer.setSize(w, h, false);
-    }
-  }
-
-  function textureCrop(texture, sourceAspect){
-    const target = Scan.markerAspect || 1;
-    texture.wrapS = texture.wrapT = 1001; // THREE.ClampToEdgeWrapping
-    texture.repeat.set(1, 1);
-    texture.offset.set(0, 0);
-    if(!(sourceAspect > 0)) { texture.needsUpdate = true; return; }
-    if(sourceAspect > target){
-      const r = target / sourceAspect;
-      texture.repeat.x = r;
-      texture.offset.x = (1 - r) / 2;
-    }else if(sourceAspect < target){
-      const r = sourceAspect / target;
-      texture.repeat.y = r;
-      texture.offset.y = (1 - r) / 2;
-    }
-    texture.needsUpdate = true;
-  }
-
-  async function startScan(){
-    if(Scan.starting || Scan.on || !item) return;
-    Scan.starting = true;
-    const btn = $("#scanBtn");
-    btn.disabled = true;
-    btn.textContent = "启动中…";
-    try{
-      tip("正在编译目标图…", 8000);
-      const [sdk, compiler, THREE, adapter] = await Promise.all([
-        import("/next/tracear/index.js"),
-        import("/next/tracear/compiler.js"),
-        import("three"),
-        import("/next/tracear/three.js"),
-      ]);
-      const imgRes = await fetch("/f/" + encodeURIComponent(item.imageName) + "?w=1024", {credentials:"same-origin"});
-      if(!imgRes.ok) throw new Error("目标图加载失败 HTTP " + imgRes.status);
-      const compiled = await compiler.compileImage(await imgRes.blob(), 512);
-      if(!compiled || !compiled.data || !compiled.data.length) throw new Error("目标图编译失败");
-
-      const box = $("#scan");
-      box.classList.add("on");
-      $("#scanHud").classList.add("on");
-      if(video) video.pause();
-
-      const tracker = await sdk.Tracear.create({
-        container: box,
-        targets: [compiled.data],
-        targetWidthsMeters: [1],
-        maxTracked: 1,
-        lostAfterMisses: 12,
-        videoConstraints: {
-          facingMode: { ideal: "environment" },
-          width: { ideal: 720 },
-          height: { ideal: 1280 },
-        },
-      });
-      Scan.tracker = tracker;
-      Scan.markerAspect = compiled.width / Math.max(1, compiled.height);
-      tracker.on("error", e => scanTip("扫图引擎：" + (e && e.message ? e.message : e), 4200));
-      tracker.on("targetFound", ()=>{
-        if(Scan.found) return;
-        Scan.found = true;
-        scanTip("已识别目标图", 1700);
-      });
-      tracker.on("targetLost", ()=>{
-        if(!Scan.found) return;
-        Scan.found = false;
-        scanTip("目标丢失，继续对准目标图", 2200);
-      });
-
-      await tracker.start();
-      fitScanVideo();
-      tracker.video.addEventListener("loadedmetadata", fitScanVideo);
-      tracker.video.addEventListener("resize", fitScanVideo);
-
-      const renderer = new THREE.WebGLRenderer({alpha:true, antialias:true});
-      renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-      renderer.domElement.style.position = "absolute";
-      renderer.domElement.style.pointerEvents = "none";
-      box.appendChild(renderer.domElement);
-      Scan.renderer = renderer;
-      fitScanVideo();
-      Scan.scene = new THREE.Scene();
-      Scan.t3 = new adapter.TracearThree(tracker);
-      const anchor = Scan.t3.anchor(0);
-      Scan.scene.add(anchor);
-
-      let texture;
-      if(item.videoName){
-        const v = document.createElement("video");
-        v.src = "/f/" + item.videoName;
-        v.loop = true;
-        v.playsInline = true;
-        v.setAttribute("playsinline", "");
-        v.preload = "auto";
-        // iOS 上脱离 DOM 的视频可能不解码；放一个 1px 透明元素保证纹理持续出帧。
-        v.style.cssText = "position:absolute;width:1px;height:1px;opacity:0;pointer-events:none";
-        box.appendChild(v);
-        Scan.video = v;
-        texture = new THREE.VideoTexture(v);
-        texture.colorSpace = THREE.SRGBColorSpace;
-        const apply = ()=> textureCrop(texture, (v.videoWidth || 0) / Math.max(1, v.videoHeight || 1));
-        v.addEventListener("loadedmetadata", apply);
-        apply();
-        const p = v.play();
-        if(p && p.catch) p.catch(()=>{ v.muted = true; v.play().catch(()=>{}); });
-      }else{
-        texture = await new THREE.TextureLoader().loadAsync("/f/" + encodeURIComponent(item.imageName) + "?w=1024");
-        texture.colorSpace = THREE.SRGBColorSpace;
-        textureCrop(texture, (texture.image && texture.image.width ? texture.image.width : 1) /
-          Math.max(1, texture.image && texture.image.height ? texture.image.height : 1));
-      }
-      Scan.texture = texture;
-      const material = new THREE.MeshBasicMaterial({map:texture, transparent:true, toneMapped:false});
-      const geometry = new THREE.PlaneGeometry(1, 1 / Math.max(0.01, Scan.markerAspect));
-      anchor.add(new THREE.Mesh(geometry, material));
-
-      $("#tip").classList.remove("show");
-      Scan.on = true;
-      Scan.starting = false;
-      btn.disabled = false;
-      btn.textContent = "退出扫图";
-      scanTip("对准打印出的目标图", 2200);
-      if(!Scan.bound){
-        Scan.bound = true;
-        addEventListener("resize", fitScanVideo);
-        addEventListener("orientationchange", ()=>setTimeout(fitScanVideo, 260));
-      }
-      const loop = ()=>{
-        if(!Scan.on) return;
-        Scan.raf = requestAnimationFrame(loop);
-        const now = performance.now();
-        if(Scan.t3){
-          Scan.t3.update(now);
-          // targetFound 可能在 anchor 创建前就触发；以实时位姿兜底可见性。
-          const a = Scan.t3.anchor(0);
-          if(a) a.visible = !!Scan.tracker.poseAt(0, now);
-        }
-        if(Scan.renderer && Scan.scene && Scan.t3) Scan.renderer.render(Scan.scene, Scan.t3.camera);
-      };
-      loop();
-    }catch(e){
-      console.error("tracear start failed", e);
-      tip("扫图启动失败：" + (e && e.message ? e.message : e), 5200);
-      await stopScan(true);
-    }
-  }
-
-  $("#scanExit").onclick = ()=>stopScan();
-
-  async function stopScan(keepTip){
-    Scan.on = false;
-    Scan.starting = false;
-    Scan.found = false;
-    cancelAnimationFrame(Scan.raf);
-    const btn = $("#scanBtn");
-    if(btn){ btn.disabled = false; btn.textContent = "扫图"; }
-    try{ if(Scan.video){ Scan.video.pause(); Scan.video.removeAttribute("src"); Scan.video.load(); Scan.video.remove(); } }catch(e){}
-    Scan.video = null;
-    try{ if(Scan.texture) Scan.texture.dispose(); }catch(e){}
-    Scan.texture = null;
-    try{ if(Scan.renderer){ Scan.renderer.dispose(); Scan.renderer.domElement.remove(); } }catch(e){}
-    Scan.renderer = null;
-    Scan.scene = null;
-    Scan.t3 = null;
-    try{ if(Scan.tracker) Scan.tracker.dispose(); }catch(e){}
-    Scan.tracker = null;
-    const box = $("#scan");
-    if(box){ box.classList.remove("on"); box.replaceChildren(); }
-    $("#scanHud").classList.remove("on");
-    if(!keepTip) scanTip("", 0);
-    if(video){ video.play().catch(()=>{}); }
   }
 
   $("#restart").onclick = ()=>{ if(video){ video.currentTime = 0; video.play().catch(()=>{}); } };
