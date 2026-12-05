@@ -28,6 +28,9 @@ services:
       AR_DB_CACHE_MB: "${AR_DB_CACHE_MB:-64}"
       AR_MAX_UPLOAD_MB: "1024"
       AR_SESSION_DAYS: "30"
+      # 打印机扫描：默认 192 并发/300ms；USB 转网络打印服务器建议 16/800
+      AR_SCAN_CONCURRENCY: "${AR_SCAN_CONCURRENCY:-192}"
+      AR_SCAN_TIMEOUT_MS: "${AR_SCAN_TIMEOUT_MS:-300}"
       AR_LOG_FORMAT: "json"
       # 内置 HTTPS（没有反代时用）：证书链与私钥都填了才启用，留空则维持明文 + 反代
       AR_TLS_CERT: "${AR_TLS_CERT:-}"
