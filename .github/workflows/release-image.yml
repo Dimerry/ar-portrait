@@ -37,9 +37,6 @@ jobs:
           sudo install -m 0755 "/tmp/wasm-bindgen-${wb}-x86_64-unknown-linux-musl/wasm-bindgen" /usr/local/bin/wasm-bindgen
           wasm-bindgen --version
 
-      - name: Fetch OpenCV.js (web scanner dependency)
-        run: bash scripts/fetch_opencv.sh
-
       - name: Build web assets (Leptos → WASM)
         run: bash scripts/build_web.sh
 
