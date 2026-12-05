@@ -49,6 +49,89 @@
     });
   }
 
+  function applyH(H, x, y) {
+    var w = H[6] * x + H[7] * y + H[8];
+    if (!w) return [0, 0];
+    return [(H[0] * x + H[1] * y + H[2]) / w, (H[3] * x + H[4] * y + H[5]) / w];
+  }
+
+  // 四点 DLT：源矩形 -> 目标四边形。返回 row-major 3x3，失败返回 null。
+  function solveHomography(src, dst) {
+    var A = [], b = [];
+    for (var i = 0; i < 4; i++) {
+      var x = src[i * 2], y = src[i * 2 + 1];
+      var u = dst[i * 2], v = dst[i * 2 + 1];
+      A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); b.push(u);
+      A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); b.push(v);
+    }
+    for (var col = 0; col < 8; col++) {
+      var piv = col;
+      for (var r = col + 1; r < 8; r++) if (Math.abs(A[r][col]) > Math.abs(A[piv][col])) piv = r;
+      if (Math.abs(A[piv][col]) < 1e-9) return null;
+      if (piv !== col) { var tmp = A[piv]; A[piv] = A[col]; A[col] = tmp; var tb = b[piv]; b[piv] = b[col]; b[col] = tb; }
+      var d = A[col][col];
+      for (var c = col; c < 8; c++) A[col][c] /= d;
+      b[col] /= d;
+      for (var rr = 0; rr < 8; rr++) {
+        if (rr === col) continue;
+        var f = A[rr][col];
+        if (!f) continue;
+        for (var cc = col; cc < 8; cc++) A[rr][cc] -= f * A[col][cc];
+        b[rr] -= f * b[col];
+      }
+    }
+    return [b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], 1];
+  }
+
+  function isConvex(q) {
+    var sign = 0;
+    for (var i = 0; i < 4; i++) {
+      var ax = q[i * 2], ay = q[i * 2 + 1];
+      var bx = q[((i + 1) % 4) * 2], by = q[((i + 1) % 4) * 2 + 1];
+      var cx = q[((i + 2) % 4) * 2], cy = q[((i + 2) % 4) * 2 + 1];
+      var cr = (bx - ax) * (cy - by) - (by - ay) * (cx - bx);
+      if (Math.abs(cr) < 1e-6) continue;
+      var sg = cr > 0 ? 1 : -1;
+      if (sign && sg !== sign) return false;
+      sign = sg;
+    }
+    return true;
+  }
+
+  // 屏幕空间四角平滑：静止时低通，移动时快速跟随；单角离群只允许小步进，
+  // 避免透视噪声把某一个角单独甩出去。平滑后再反解 homography 给 CSS。
+  function smoothQuad(raw, idx) {
+    if (!state) return raw;
+    if (!state.smooth || state.quadIndex !== idx) {
+      state.smooth = raw.slice();
+      state.quadIndex = idx;
+      return state.smooth;
+    }
+    var prev = state.smooth;
+    var diag = Math.hypot(raw[4] - raw[0], raw[5] - raw[1]) || 1;
+    var ds = [], med;
+    for (var i = 0; i < 4; i++) {
+      ds.push(Math.hypot(raw[i * 2] - prev[i * 2], raw[i * 2 + 1] - prev[i * 2 + 1]));
+    }
+    var sorted = ds.slice().sort(function (a, b) { return a - b; });
+    med = (sorted[1] + sorted[2]) / 2;
+    var alpha = Math.min(0.92, 0.32 + med / Math.max(8, diag * 0.08) * 0.5);
+    var out = [];
+    for (var k = 0; k < 4; k++) {
+      var dx = raw[k * 2] - prev[k * 2], dy = raw[k * 2 + 1] - prev[k * 2 + 1];
+      var a = alpha;
+      // 单角跳动：其它角基本没动时，这个角只走一小步。
+      if (ds[k] > Math.max(6, med * 2.5)) a = Math.min(a, 0.16);
+      var step = Math.hypot(dx, dy);
+      var maxStep = diag * 0.18;
+      if (step > maxStep) { dx *= maxStep / step; dy *= maxStep / step; }
+      out.push(prev[k * 2] + dx * a, prev[k * 2 + 1] + dy * a);
+    }
+    if (!isConvex(out)) return prev;
+    state.smooth = out;
+    return out;
+  }
+
   // H: marker px -> process frame px（row-major 3x3）；再合成“process -> 屏幕 cover”。
   function applyOverlayQuad(e) {
     if (!state || !state.ov || !e || !e.homography) return;
@@ -63,22 +146,29 @@
     var dx = (bw - pw * s) / 2;
     var dy = (bh - ph * s) / 2;
 
-    var h00 = H[0], h01 = H[1], h02 = H[2];
-    var h10 = H[3], h11 = H[4], h12 = H[5];
-    var h20 = H[6], h21 = H[7], h22 = H[8];
+    var mw = Math.max(1, e.markerWidth || 1), mh = Math.max(1, e.markerHeight || 1);
+    var raw = [];
+    var corners = [[0, 0], [mw, 0], [mw, mh], [0, mh]];
+    for (var i = 0; i < 4; i++) {
+      var p = applyH(H, corners[i][0], corners[i][1]);
+      raw.push(p[0] * s + dx, p[1] * s + dy);
+    }
+    var quad = smoothQuad(raw, e.index);
+    var Hs = solveHomography([0, 0, mw, 0, mw, mh, 0, mh], quad);
+    if (!Hs) Hs = H;
 
-    // T(cover) * H
-    var a00 = s * h00 + dx * h20, a01 = s * h01 + dx * h21, a02 = s * h02 + dx * h22;
-    var a10 = s * h10 + dy * h20, a11 = s * h11 + dy * h21, a12 = s * h12 + dy * h22;
+    var h00 = Hs[0], h01 = Hs[1], h02 = Hs[2];
+    var h10 = Hs[3], h11 = Hs[4], h12 = Hs[5];
+    var h20 = Hs[6], h21 = Hs[7], h22 = Hs[8];
 
     var ov = state.ov;
-    ov.style.width = Math.max(1, e.markerWidth || 1) + 'px';
-    ov.style.height = Math.max(1, e.markerHeight || 1) + 'px';
+    ov.style.width = mw + 'px';
+    ov.style.height = mh + 'px';
     ov.style.transform = 'matrix3d(' +
-      [a00, a10, 0, h20].join(',') + ',' +
-      [a01, a11, 0, h21].join(',') + ',' +
+      [h00, h10, 0, h20].join(',') + ',' +
+      [h01, h11, 0, h21].join(',') + ',' +
       '0,0,1,0,' +
-      [a02, a12, 0, h22].join(',') + ')';
+      [h02, h12, 0, h22].join(',') + ')';
     ov.style.display = 'block';
   }
 
@@ -103,7 +193,8 @@
     if (camera) camera.style.display = 'none';
     var s = {
       camera: camera, container: container, raw: raw, compiled: [],
-      tracker: null, ov: null, active: -1, locked: false, disposed: false
+      tracker: null, ov: null, active: -1, locked: false, disposed: false,
+      smooth: null, quadIndex: -1
     };
     state = s;
     setErr(''); setBuffer('');
@@ -167,6 +258,7 @@
         var c = compiled[e.index];
         if (!c) return;
         s.active = e.index; s.locked = true;
+        if (s.quadIndex !== e.index) { s.smooth = null; s.quadIndex = -1; }
         setStatus(c.target.title || '已识别');
         setArStatus('TraceAR · 已锁定');
         setErr('');
@@ -186,6 +278,7 @@
         if (state !== s) return;
         if (s.active !== e.index) return;
         s.active = -1; s.locked = false;
+        s.smooth = null; s.quadIndex = -1;
         try { ov.pause(); } catch (err) {}
         ov.style.display = 'none';
         setStatus('将画面对准作品…');
