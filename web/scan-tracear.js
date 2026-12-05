@@ -1,0 +1,347 @@
+/* 网页版扫描：TraceAR 图像跟踪 + three.js 透视视频。
+ *
+ * 与旧的本地 ORB 版 scan.js 保持同一组 window.ARScan* 入口，Leptos 的
+ * ScanOverlay 不需要知道底层引擎。目标图在浏览器内编译成 .tracear，
+ * 不改变服务端目标库格式；摄像头由 TraceAR 自己管理。
+ */
+(function () {
+  'use strict';
+
+  var state = null;
+  var scanMuted = true;
+
+  function byId(id) { return document.getElementById(id); }
+  function setStatus(text) {
+    var el = byId('scan-status');
+    if (el) el.textContent = text || '';
+  }
+  function setArStatus(text) {
+    var el = byId('scan-ar-status');
+    if (el) el.textContent = text || '';
+  }
+  function setBuffer(text) {
+    var el = byId('scan-buffer');
+    if (el) el.textContent = text || '';
+  }
+  function setErr(text) {
+    var el = byId('scan-err') || document.querySelector('.scan-err');
+    if (!el && text) {
+      el = document.createElement('div');
+      el.id = 'scan-err';
+      el.className = 'scan-err';
+      var bottom = document.querySelector('.scan-bottom');
+      if (bottom) bottom.insertBefore(el, bottom.firstChild);
+    }
+    if (el) {
+      el.textContent = text || '';
+      el.style.display = text ? '' : 'none';
+    }
+  }
+  function stopStream(video) {
+    try {
+      var s = video && video.srcObject;
+      if (s && s.getTracks) s.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
+      if (video) video.srcObject = null;
+    } catch (e) {}
+  }
+  function waitEvent(el, name) {
+    return new Promise(function (resolve) {
+      if (!el) return resolve();
+      var done = false;
+      function fin() { if (done) return; done = true; el.removeEventListener(name, fin); resolve(); }
+      el.addEventListener(name, fin);
+      setTimeout(fin, 2500);
+    });
+  }
+
+  function layout() {
+    if (!state || !state.tracker || !state.tracker.video) return;
+    var v = state.tracker.video;
+    var vw = v.videoWidth || 0, vh = v.videoHeight || 0;
+    if (!vw || !vh) return;
+    var box = state.container;
+    var bw = box.clientWidth || window.innerWidth;
+    var bh = box.clientHeight || window.innerHeight;
+    var s = Math.min(bw / vw, bh / vh);
+    var w = Math.max(2, Math.round(vw * s));
+    var h = Math.max(2, Math.round(vh * s));
+    var left = Math.round((bw - w) / 2);
+    var top = Math.round((bh - h) / 2);
+    Object.assign(v.style, {
+      left: left + 'px', top: top + 'px', width: w + 'px', height: h + 'px',
+      objectFit: 'fill', background: '#000'
+    });
+    if (state.renderer) {
+      var c = state.renderer.domElement;
+      Object.assign(c.style, { left: left + 'px', top: top + 'px', width: w + 'px', height: h + 'px' });
+      state.renderer.setSize(w, h, false);
+    }
+  }
+
+  function applyCrop(markerAspect) {
+    if (!state || !state.texture || !state.video) return;
+    var v = state.video;
+    var va = (v.videoWidth || 0) / Math.max(1, v.videoHeight || 1);
+    var t = state.texture;
+    t.wrapS = t.wrapT = 1001; // THREE.ClampToEdgeWrapping
+    t.repeat.set(1, 1);
+    t.offset.set(0, 0);
+    if (va > 0 && markerAspect > 0) {
+      if (va > markerAspect) {
+        var rx = markerAspect / va;
+        t.repeat.x = rx;
+        t.offset.x = (1 - rx) / 2;
+      } else if (va < markerAspect) {
+        var ry = va / markerAspect;
+        t.repeat.y = ry;
+        t.offset.y = (1 - ry) / 2;
+      }
+    }
+    t.needsUpdate = true;
+  }
+
+  function startLoop() {
+    if (!state || state.raf) return;
+    var tick = function () {
+      if (!state) return;
+      state.raf = requestAnimationFrame(tick);
+      var now = performance.now();
+      if (state.t3) {
+        state.t3.update(now);
+        if (state.tracker) {
+          for (var i = 0; i < state.anchors.length; i++) {
+            var a = state.anchors[i];
+            if (a) a.visible = !!state.tracker.poseAt(i, now);
+          }
+        }
+      }
+      if (state.renderer && state.scene && state.t3) {
+        state.renderer.render(state.scene, state.t3.camera);
+      }
+    };
+    state.raf = requestAnimationFrame(tick);
+  }
+
+  function stop() {
+    var s = state;
+    state = null;
+    if (!s) return;
+    try { cancelAnimationFrame(s.raf); } catch (e) {}
+    try { if (s.video) { s.video.pause(); s.video.removeAttribute('src'); s.video.load(); s.video.remove(); } } catch (e) {}
+    try { if (s.texture) s.texture.dispose(); } catch (e) {}
+    try { if (s.renderer) { s.renderer.dispose(); s.renderer.domElement.remove(); } } catch (e) {}
+    try { if (s.tracker) s.tracker.dispose(); } catch (e) {}
+    try { if (s.camera) s.camera.style.display = ''; } catch (e) {}
+    try { if (s.container) s.container.replaceChildren(); } catch (e) {}
+    setArStatus('');
+    setBuffer('');
+    setErr('');
+  }
+
+  window.ARScanAddTargets = function (camera, container, targetsJson) {
+    var raw;
+    try { raw = JSON.parse(targetsJson || '[]'); } catch (e) { return; }
+    raw = (raw || []).filter(function (x) { return x && x.id && x.imageUrl && x.videoUrl; });
+    if (!container || !raw.length) return;
+    stop();
+    // ScanOverlay 先开了一份摄像头；TraceAR 要自己接管，先停掉旧流，避免双占有。
+    stopStream(camera);
+    if (camera) camera.style.display = 'none';
+    var s = {
+      camera: camera, container: container, raw: raw, compiled: [],
+      tracker: null, renderer: null, scene: null, t3: null,
+      video: null, texture: null, material: null, anchors: [],
+      active: -1, locked: false, raf: 0, disposed: false
+    };
+    state = s;
+    setErr('');
+    setBuffer('');
+    var info = document.querySelector('.scan-ai-info');
+    if (info) info.textContent = 'TraceAR 图像跟踪';
+    setStatus('加载 TraceAR…');
+    setArStatus('');
+
+    (async function () {
+      var mods = await Promise.all([
+        import('/next/tracear/index.js'),
+        import('/next/tracear/compiler.js'),
+        import('three'),
+        import('/next/tracear/three.js'),
+      ]);
+      var sdk = mods[0], compiler = mods[1], THREE = mods[2], adapter = mods[3];
+      var compiled = [];
+      for (var i = 0; i < raw.length; i++) {
+        if (state !== s) return;
+        var t = raw[i];
+        setStatus('编译目标图 ' + (i + 1) + ' / ' + raw.length + '…');
+        try {
+          var res = await fetch(t.imageUrl + (t.imageUrl.indexOf('?') >= 0 ? '&' : '?') + 'w=1024', { credentials: 'same-origin' });
+          if (!res.ok) continue;
+          var blob = await res.blob();
+          var c = await compiler.compileImage(blob, 512);
+          if (c && c.data && c.data.length) {
+            compiled.push({
+              target: t, data: c.data,
+              aspect: c.width / Math.max(1, c.height)
+            });
+          }
+        } catch (e) {
+          console.warn('tracear target compile failed', t.id, e);
+        }
+      }
+      if (state !== s) return;
+      if (!compiled.length) throw new Error('没有可用的目标图');
+
+      s.compiled = compiled;
+      setStatus('启动摄像头…');
+      var tracker = await sdk.Tracear.create({
+        container: container,
+        targets: compiled.map(function (c) { return c.data; }),
+        targetWidthsMeters: compiled.map(function () { return 1; }),
+        maxTracked: 1,
+        lostAfterMisses: 12,
+        videoConstraints: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 720 },
+          height: { ideal: 1280 }
+        }
+      });
+      if (state !== s) { tracker.dispose(); return; }
+      s.tracker = tracker;
+
+      // 覆盖视频：一个元素，切目标时换 src；Three 纹理共用。
+      var ov = document.createElement('video');
+      ov.loop = true;
+      ov.playsInline = true;
+      ov.setAttribute('playsinline', '');
+      ov.preload = 'auto';
+      ov.style.cssText = 'position:absolute;width:1px;height:1px;opacity:0;pointer-events:none';
+      container.appendChild(ov);
+      s.video = ov;
+      s.texture = new THREE.VideoTexture(ov);
+      s.texture.colorSpace = THREE.SRGBColorSpace;
+      s.material = new THREE.MeshBasicMaterial({ map: s.texture, transparent: true, toneMapped: false });
+
+      var scene = new THREE.Scene();
+      var t3 = new adapter.TracearThree(tracker);
+      s.scene = scene;
+      s.t3 = t3;
+      compiled.forEach(function (c, idx) {
+        var anchor = t3.anchor(idx);
+        var mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1 / Math.max(0.01, c.aspect)), s.material);
+        anchor.add(mesh);
+        scene.add(anchor);
+        s.anchors[idx] = anchor;
+      });
+
+      tracker.on('targetFound', function (e) {
+        if (state !== s) return;
+        var c = compiled[e.index];
+        if (!c) return;
+        s.active = e.index;
+        s.locked = true;
+        setStatus(c.target.title || '已识别');
+        setArStatus('TraceAR · 已锁定');
+        setErr('');
+        if (!ov.src || ov.dataset.targetId !== c.target.id) {
+          ov.dataset.targetId = c.target.id;
+          ov.src = c.target.videoUrl;
+          ov.muted = scanMuted;
+          var apply = function () { applyCrop(c.aspect); };
+          ov.addEventListener('loadedmetadata', apply, { once: true });
+          applyCrop(c.aspect);
+          var p = ov.play();
+          if (p && p.catch) p.catch(function () {
+            ov.muted = true;
+            ov.play().catch(function () {});
+          });
+        } else {
+          ov.play().catch(function () {});
+        }
+      });
+      tracker.on('targetLost', function (e) {
+        if (state !== s) return;
+        if (s.active !== e.index) return;
+        s.active = -1;
+        s.locked = false;
+        try { ov.pause(); } catch (err) {}
+        setStatus('将画面对准作品…');
+        setArStatus('TraceAR · 目标丢失');
+      });
+      tracker.on('error', function (e) {
+        if (state !== s) return;
+        setErr('TraceAR：' + (e && e.message ? e.message : e));
+      });
+
+      s.anchors.forEach(function (a) { if (a) a.visible = false; });
+      await tracker.start();
+      if (state !== s) return;
+
+      var renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+      renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+      renderer.domElement.style.position = 'absolute';
+      renderer.domElement.style.pointerEvents = 'none';
+      container.appendChild(renderer.domElement);
+      s.renderer = renderer;
+
+      // 目标数据已传入 worker，释放主线程的副本。
+      compiled.forEach(function (c) { c.data = null; });
+      layout();
+      tracker.video.addEventListener('loadedmetadata', layout);
+      tracker.video.addEventListener('resize', layout);
+      window.addEventListener('resize', layout);
+      window.addEventListener('orientationchange', function () { setTimeout(layout, 250); });
+      startLoop();
+      setStatus('将画面对准作品…');
+      setArStatus('TraceAR · 搜索中');
+    })().catch(function (e) {
+      if (state === s) {
+        console.error('TraceAR scan failed', e);
+        setErr('TraceAR 启动失败：' + (e && e.message ? e.message : e));
+        setStatus('扫描不可用');
+        setArStatus('');
+      }
+    });
+  };
+
+  window.ARScanSetTorch = function (_camera, on) {
+    try {
+      var s = state;
+      var v = s && s.tracker && s.tracker.video;
+      var stream = v && v.srcObject;
+      if (!stream) return false;
+      var tracks = stream.getVideoTracks ? stream.getVideoTracks() : stream.getTracks();
+      if (!tracks || !tracks.length) return false;
+      var track = tracks[0];
+      var caps = track.getCapabilities ? track.getCapabilities() : null;
+      if (!caps || caps.torch !== true) {
+        setArStatus('当前设备不支持闪光灯');
+        return false;
+      }
+      var p = track.applyConstraints({ advanced: [{ torch: !!on }] });
+      if (p && p.catch) p.catch(function () { setArStatus('闪光灯切换失败'); });
+      return true;
+    } catch (e) {
+      setArStatus('闪光灯切换失败');
+      return false;
+    }
+  };
+
+  window.ARScanSetMuted = function (muted) {
+    scanMuted = !!muted;
+    if (state && state.video) {
+      state.video.muted = scanMuted;
+      if (scanMuted) state.video.setAttribute('muted', '');
+      else state.video.removeAttribute('muted');
+      if (!scanMuted) { try { state.video.play(); } catch (e) {} }
+    }
+  };
+
+  window.ARScanStop = stop;
+  window.ARScanLocked = function () { return !!(state && state.locked); };
+  window.ARScanHasTargets = function () { return !!(state && state.compiled && state.compiled.length); };
+
+  window.addEventListener('pointerdown', function () {
+    if (state && state.video) state.video.play().catch(function () {});
+  }, { passive: true });
+})();

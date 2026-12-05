@@ -2772,48 +2772,6 @@ fn ScanOverlay(ctx: Ctx) -> impl IntoView {
         }))
     };
 
-    let start_camera: Rc<dyn Fn()> = {
-        let stream = stream.clone();
-        let status = status;
-        let err = err;
-        Rc::new(move || {
-            let stream = stream.clone();
-            spawn_local(async move {
-                let opened = match open_camera(true).await {
-                    Ok(s) => Ok(s),
-                    Err(_) => open_camera(false).await,
-                };
-                match opened {
-                    Ok(s) => {
-                        if !ctx.scan_open.get_untracked() {
-                            for t in s.get_tracks().iter() {
-                                if let Ok(track) = t.dyn_into::<web_sys::MediaStreamTrack>() {
-                                    track.stop();
-                                }
-                            }
-                            return;
-                        }
-                        *stream.borrow_mut() = Some(s.clone());
-                        if let Some(v) = video_ref.get_untracked() {
-                            v.set_src_object(Some(&s));
-                            v.set_muted(true);
-                            v.set_autoplay(true);
-                            let _ = v.play();
-                        }
-                        status.set(String::from("将画面对准作品，正在自动识别…"));
-                    }
-                    Err(e) => {
-                        err.set(format!(
-                            "无法打开摄像头：{e}。请使用 HTTPS，并允许浏览器访问相机；iPhone 可用 Safari 打开。"
-                        ));
-                        status.set(String::from("摄像头不可用"));
-                        ui_visible.set(true);
-                    }
-                }
-            });
-        })
-    };
-
     let begin_press: Rc<dyn Fn()> = {
         let press_id = press_id.clone();
         Rc::new(move || {
@@ -2864,8 +2822,9 @@ fn ScanOverlay(ctx: Ctx) -> impl IntoView {
             "popstate",
             pop_start.as_js_value().unchecked_ref(),
         );
-        start_camera();
-        // 带视频的作品通常很少：全部加入本地 ORB 队列，
+        // 摄像头交给 TraceAR（scan-tracear.js）自己打开：先开再关会双占有摄像头，
+        // iOS 上尤其容易出现 NotReadableError。
+        // 带视频的作品通常很少：全部加入目标队列，
         // 不再依赖 AI TopN 是否包含正确目标。
         let scan_ctx = ctx;
         spawn_local(async move {
@@ -2998,9 +2957,9 @@ fn ScanOverlay(ctx: Ctx) -> impl IntoView {
 
             <div class="scan-bottom">
                 {move || (!err.get().is_empty()).then(|| view! {
-                    <div class="scan-err">{move || err.get()}</div>
+                    <div id="scan-err" class="scan-err">{move || err.get()}</div>
                 })}
-                <div class="scan-ai-info">"本地 ORB 扫描"</div>
+                <div class="scan-ai-info">"TraceAR 图像跟踪"</div>
                 <div id="scan-status" class="scan-status">{move || status.get()}</div>
                 <div id="scan-ar-status" class="scan-ar-status"></div>
                 <div id="scan-buffer" class="scan-buffer"></div>

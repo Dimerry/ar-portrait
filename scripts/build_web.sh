@@ -48,7 +48,8 @@ else
     <link rel="apple-touch-icon" href="${PUBLIC_URL}logo.png" />
     <link rel="stylesheet" href="${PUBLIC_URL}style.css" />
     <link rel="modulepreload" href="${PUBLIC_URL}ar-portrait-web.js" />
-    <script src="${PUBLIC_URL}scan.js"></script>
+    <script type="importmap">{"imports":{"three":"${PUBLIC_URL}tracear/three.module.min.js"}}</script>
+    <script src="${PUBLIC_URL}scan-tracear.js"></script>
   </head>
   <body>
     <script type="module">
@@ -60,13 +61,12 @@ else
 HTML
 fi
 
-# 扫描跟踪：scan.js 是源码；opencv.js 体积大，由 scripts/fetch_opencv.sh 生成
-cp "$WEB/scan.js" "$OUT/scan.js"
+# Web 扫描跟踪：scan-tracear.js（TraceAR/WASM）；旧的 scan.js 保留但不再加载
+cp "$WEB/scan-tracear.js" "$OUT/scan-tracear.js"
+# 旧本地 ORB 版仍随产物复制，方便回退（play/scan 不再默认加载）
+if [ -f "$WEB/scan.js" ]; then cp "$WEB/scan.js" "$OUT/scan.js"; fi
 if [ -f "$WEB/vendor/opencv.js" ]; then
   cp "$WEB/vendor/opencv.js" "$OUT/opencv.js"
-else
-  echo "缺少 web/vendor/opencv.js：先运行 bash scripts/fetch_opencv.sh" >&2
-  exit 1
 fi
 
 # Web 端真扫图引擎：TraceAR（Rust/WASM）+ three.js 适配器。

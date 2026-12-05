@@ -8,11 +8,14 @@
     <link rel="icon" type="image/png" href="/next/logo.png" />
     <link rel="apple-touch-icon" href="/next/logo.png" />
     <link data-trunk rel="copy-file" href="logo.png" />
-    <link data-trunk rel="copy-file" href="scan.js" />
+    <link data-trunk rel="copy-file" href="scan-tracear.js" />
     <link data-trunk rel="copy-file" href="vendor/opencv.js" />
     <link data-trunk rel="css" href="style.css" />
     <link data-trunk rel="rust" data-wasm-opt="z" />
-    <script src="/next/scan.js"></script>
+    <script type="importmap">
+  {"imports":{"three":"/next/tracear/three.module.min.js"}}
+  </script>
+  <script src="/next/scan-tracear.js"></script>
   <script>
   /* 主题引导：A 浅色（默认）/ B 暗房 / C 暖色；支持 ?theme=a|b|c，右下角小圆点展开切换，记忆在 localStorage */
   (function () {
