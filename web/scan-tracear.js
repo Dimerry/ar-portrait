@@ -64,7 +64,7 @@
       // 手机竖屏：摄像头原始帧是横的，整层旋转 -90°，让背景、AR 平面和取景一致。
       m.style.width = bh + 'px';
       m.style.height = bw + 'px';
-      m.style.transform = 'translate(-50%, -50%) rotate(-90deg)';
+      m.style.transform = 'translate(-50%, -50%) rotate(90deg)';
       m.dataset.rotated = '1';
     } else {
       m.style.width = bw + 'px';
