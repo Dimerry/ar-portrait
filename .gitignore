@@ -30,7 +30,7 @@ certs/
 # 前端产物：由 scripts/build_web.sh 生成
 app/static/web/dist/
 
-# OpenCV.js 运行时（scripts/fetch_opencv.sh 生成，不入库）
+# 前端临时依赖目录（TraceAR 已入库到 web/tracear）
 web/vendor/
 
 # 本地测试库/种子数据（不要入库）
