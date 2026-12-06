@@ -812,6 +812,7 @@ pub fn UsersPage(ctx: Ctx) -> impl IntoView {
     // 邀请注册：生成成功后弹层展示链接（明文只出现这一次）
     let invite = RwSignal::new(None::<InviteCreated>);
     let invite_busy = RwSignal::new(false);
+    let i_am_admin = ctx.user.get().map(|u| u.is_admin()).unwrap_or(false);
 
     let n_name = RwSignal::new(String::new());
     let n_pass = RwSignal::new(String::new());
@@ -881,9 +882,13 @@ pub fn UsersPage(ctx: Ctx) -> impl IntoView {
     };
 
     view! {
-        {head("用户", "成员账号、角色与启用状态；管理员账号不可禁用".to_string())}
+        {head(
+            if i_am_admin { "用户" } else { "我的账号" },
+            if i_am_admin { "成员账号、角色与启用状态；管理员账号不可禁用".to_string() }
+            else { "修改自己的用户名、显示名和密码".to_string() },
+        )}
 
-        <section class="pcard">
+        {i_am_admin.then(|| view! { <section class="pcard">
             <div class="pcard-head">
                 <b>"新建用户"</b>
                 <span class="muted small">"用户名用于登录；密码至少 8 位"</span>
@@ -915,7 +920,7 @@ pub fn UsersPage(ctx: Ctx) -> impl IntoView {
                     </button>
                 </div>
             </div>
-        </section>
+        </section> })}
 
         <section class="pcard">
             <div class="pcard-head">
@@ -962,7 +967,7 @@ pub fn UsersPage(ctx: Ctx) -> impl IntoView {
                                     let id = edit_id.clone();
                                     if editing.get() == id { editing.set(String::new()); } else { editing.set(id); }
                                 }>{move || if edit_open() { "收起" } else { "编辑" }}</button>
-                                {(!is_admin).then(|| view! {
+                                {(!is_admin && !is_me).then(|| view! {
                                     <button class="btn" on:click=move |_| {
                                         let next = !is_off;
                                         if next && !confirm("禁用后该成员将无法登录，确定禁用？") { return; }
@@ -988,11 +993,13 @@ pub fn UsersPage(ctx: Ctx) -> impl IntoView {
                                         <label class="field"><span>"显示名"</span>
                                             <input type="text" prop:value=move || e_display.get()
                                                 on:input=move |ev| e_display.set(event_target_value(&ev))/></label>
-                                        <label class="field"><span>"角色"</span>
-                                            <select on:change=move |ev| e_role.set(event_target_value(&ev))>
-                                                <option value="user" selected=move || e_role.get() == "user">"成员"</option>
-                                                <option value="admin" selected=move || e_role.get() == "admin">"管理员"</option>
-                                            </select></label>
+                                        {(i_am_admin && !is_me).then(|| view! {
+                                            <label class="field"><span>"角色"</span>
+                                                <select on:change=move |ev| e_role.set(event_target_value(&ev))>
+                                                    <option value="user" selected=move || e_role.get() == "user">"成员"</option>
+                                                    <option value="admin" selected=move || e_role.get() == "admin">"管理员"</option>
+                                                </select></label>
+                                        })}
                                         <label class="field"><span>"重置密码"</span>
                                             <input type="password" placeholder="留空表示不改"
                                                 prop:value=move || e_pass.get()
@@ -1010,7 +1017,9 @@ pub fn UsersPage(ctx: Ctx) -> impl IntoView {
                                                 body.insert("username".into(), serde_json::json!(new_name));
                                             }
                                             body.insert("displayName".into(), serde_json::json!(e_display.get()));
-                                            body.insert("role".into(), serde_json::json!(e_role.get()));
+                                            if i_am_admin && !is_me {
+                                                body.insert("role".into(), serde_json::json!(e_role.get()));
+                                            }
                                             if !e_pass.get().is_empty() {
                                                 if e_pass.get().chars().count() < 8 {
                                                     toast(ctx, "新密码至少 8 位");
@@ -1026,6 +1035,7 @@ pub fn UsersPage(ctx: Ctx) -> impl IntoView {
                                                 }
                                             });
                                         }>"保存"</button>
+                                        {(!is_me).then(|| view! {
                                         <button class="btn danger" on:click=move |_| {
                                             if !confirm("删除该成员？其作品会保留但不再可见。") { return; }
                                             let id = editing.get();
@@ -1036,6 +1046,7 @@ pub fn UsersPage(ctx: Ctx) -> impl IntoView {
                                                 }
                                             });
                                         }>"删除成员"</button>
+                                        })}
                                     </div>
                                 </div>
                             </Show>

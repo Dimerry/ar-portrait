@@ -66,15 +66,28 @@ pub(crate) fn valid_username(name: &str) -> bool {
 }
 
 pub async fn list(State(st): State<AppState>, user: AuthUser) -> ApiResult<Json<Vec<User>>> {
-    require_admin(&user)?;
-    let rows: Vec<User> = sqlx::query_as(
-        "SELECT u.id, u.username, u.display_name, u.role, u.disabled, u.last_login_at, u.created_at,
-                (SELECT COUNT(*) FROM items i WHERE i.owner_id = u.id) AS items,
-                (SELECT COUNT(*) FROM families f WHERE f.owner_id = u.id) AS families
-         FROM users u ORDER BY u.created_at",
-    )
-    .fetch_all(&st.pool)
-    .await?;
+    // 管理员看全部成员；普通成员只能看到自己。前端「用户 → 成员列表」
+    // 因此对成员只展示一行，不泄露其它账号。
+    let rows: Vec<User> = if user.is_admin() {
+        sqlx::query_as(
+            "SELECT u.id, u.username, u.display_name, u.role, u.disabled, u.last_login_at, u.created_at,
+                    (SELECT COUNT(*) FROM items i WHERE i.owner_id = u.id) AS items,
+                    (SELECT COUNT(*) FROM families f WHERE f.owner_id = u.id) AS families
+             FROM users u ORDER BY u.created_at",
+        )
+        .fetch_all(&st.pool)
+        .await?
+    } else {
+        sqlx::query_as(
+            "SELECT u.id, u.username, u.display_name, u.role, u.disabled, u.last_login_at, u.created_at,
+                    (SELECT COUNT(*) FROM items i WHERE i.owner_id = u.id) AS items,
+                    (SELECT COUNT(*) FROM families f WHERE f.owner_id = u.id) AS families
+             FROM users u WHERE u.id=?1",
+        )
+        .bind(&user.id)
+        .fetch_all(&st.pool)
+        .await?
+    };
     Ok(Json(rows))
 }
 
@@ -153,8 +166,17 @@ pub async fn patch(
     Path(id): Path<String>,
     Json(body): Json<PatchUser>,
 ) -> ApiResult<Json<User>> {
-    require_admin(&user)?;
     auth::check_csrf(&user, &headers)?;
+    if !user.is_admin() {
+        if id != user.id {
+            return Err(ApiError::Forbidden);
+        }
+        if body.role.is_some() || body.disabled.is_some() {
+            return Err(ApiError::BadRequest(
+                "只能修改自己的用户名、显示名和密码".into(),
+            ));
+        }
+    }
 
     let row: Option<(String, String)> =
         sqlx::query_as("SELECT username, role FROM users WHERE id=?1")
