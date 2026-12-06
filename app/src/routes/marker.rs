@@ -195,18 +195,76 @@ pub fn custom_photo_rect(w: u32, h: u32, dpi: u32, spec: &BorderSpec) -> (u32, u
     (side, side, iw, ih)
 }
 
+/// 服务端实际随镜像分发的边框字体。客户端必须按这份清单展示，
+/// 不在清单里的字体（例如自定义镜像删掉了字体文件）不能出现在选择器里。
+pub(crate) struct BorderFontSpec {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub path: &'static str,
+}
+
+pub(crate) const BORDER_FONTS: &[BorderFontSpec] = &[
+    BorderFontSpec {
+        id: "genyo",
+        label: "源云明体",
+        path: "/app/fonts/genyo.otf",
+    },
+    BorderFontSpec {
+        id: "genryu",
+        label: "源流明体",
+        path: "/app/fonts/genryu.otf",
+    },
+    BorderFontSpec {
+        id: "genwan",
+        label: "源云圆体",
+        path: "/app/fonts/genwan.otf",
+    },
+    BorderFontSpec {
+        id: "genseki",
+        label: "源石黑体",
+        path: "/app/fonts/genseki.otf",
+    },
+    BorderFontSpec {
+        id: "gensen",
+        label: "源流圆体",
+        path: "/app/fonts/gensen.otf",
+    },
+    BorderFontSpec {
+        id: "nowar",
+        label: "有爱圆体",
+        path: "/app/fonts/nowar.otf",
+    },
+    BorderFontSpec {
+        id: "source-han-serif",
+        label: "思源宋体",
+        path: "/app/fonts/NotoSerifCJK-Regular.ttc",
+    },
+    BorderFontSpec {
+        id: "unifont",
+        label: "Unifont",
+        path: "/app/fonts/unifont.otf",
+    },
+    BorderFontSpec {
+        id: "eshanbei",
+        label: "峨山碑体",
+        path: "/app/fonts/eshanbei.ttf",
+    },
+];
+
 fn border_font_path(font: &str) -> &'static str {
-    match font {
-        "genryu" => "/app/fonts/genryu.otf",
-        "genwan" => "/app/fonts/genwan.otf",
-        "genseki" => "/app/fonts/genseki.otf",
-        "gensen" => "/app/fonts/gensen.otf",
-        "nowar" => "/app/fonts/nowar.otf",
-        "source-han-serif" => "/app/fonts/NotoSerifCJK-Regular.ttc",
-        "unifont" => "/app/fonts/unifont.otf",
-        "eshanbei" => "/app/fonts/eshanbei.ttf",
-        _ => "/app/fonts/genyo.otf",
-    }
+    BORDER_FONTS
+        .iter()
+        .find(|spec| spec.id == font)
+        .map(|spec| spec.path)
+        .unwrap_or("/app/fonts/genyo.otf")
+}
+
+/// 当前镜像里真实存在的字体；文件缺失的不返回给客户端。
+pub(crate) fn available_border_fonts() -> Vec<&'static BorderFontSpec> {
+    BORDER_FONTS
+        .iter()
+        .filter(|spec| std::path::Path::new(spec.path).is_file())
+        .collect()
 }
 
 /// 单张照片的有效区域：四周留出安全边距。
