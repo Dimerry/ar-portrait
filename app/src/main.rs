@@ -239,6 +239,10 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/api/v1/print-jobs/layout", get(routes::print::layout))
         .route(
+            "/api/v1/print-jobs/border-fonts",
+            get(routes::print::border_fonts),
+        )
+        .route(
             "/api/v1/print-jobs/border-overlay",
             get(routes::print::border_overlay),
         )

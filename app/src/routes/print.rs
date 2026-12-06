@@ -678,6 +678,16 @@ pub struct BorderOverlayQuery {
     pub dpi: Option<u32>,
 }
 
+/// GET /api/v1/print-jobs/border-fonts —— 当前服务端真实可用的边框字体。
+/// 客户端只展示这里返回的 id，避免自定义镜像缺少字体文件时选了也打印不出来。
+pub async fn border_fonts(_user: AuthUser) -> Json<Vec<Value>> {
+    let fonts = crate::routes::marker::available_border_fonts()
+        .into_iter()
+        .map(|spec| json!({ "id": spec.id, "label": spec.label }))
+        .collect();
+    Json(fonts)
+}
+
 pub async fn border_overlay(
     State(st): State<AppState>,
     _user: AuthUser,
