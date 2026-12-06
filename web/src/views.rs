@@ -11,7 +11,7 @@ use leptos::prelude::*;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{JsCast, JsValue};
-use wasm_bindgen_futures::{spawn_local, JsFuture};
+use wasm_bindgen_futures::spawn_local;
 
 use crate::api;
 use crate::models::*;
@@ -844,12 +844,13 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
                     <span>"打印队列"</span>
                 </button>
 
+                <div class="grp">"账号"</div>
+                <button class="nav-item" class:on=move || ctx.nav.get() == Nav::Users on:click=move |_| ctx.nav.set(Nav::Users)>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3 2.7-5 6-5s6 2 6 5"/><path d="M16 5.5a3 3 0 010 5.6M17 20c0-2 .6-3.4-1-4.6"/></svg>
+                    <span>"用户"</span>
+                </button>
                 <Show when=move || is_admin>
                     <div class="grp">"系统"</div>
-                    <button class="nav-item" class:on=move || ctx.nav.get() == Nav::Users on:click=move |_| ctx.nav.set(Nav::Users)>
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3 2.7-5 6-5s6 2 6 5"/><path d="M16 5.5a3 3 0 010 5.6M17 20c0-2 .6-3.4-1-4.6"/></svg>
-                        <span>"用户"</span>
-                    </button>
                     <button class="nav-item" class:on=move || ctx.nav.get() == Nav::System on:click=move |_| ctx.nav.set(Nav::System)>
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M18.4 5.6l-1.8 1.8M7.4 16.6l-1.8 1.8"/></svg>
                         <span>"系统"</span>
@@ -2694,14 +2695,7 @@ extern "C" {
     fn ar_scan_set_torch(camera: &web_sys::HtmlVideoElement, on: bool) -> bool;
 }
 
-
-fn js_error_text(e: &JsValue) -> String {
-    e.dyn_ref::<js_sys::Error>()
-        .and_then(|x| x.message().as_string())
-        .unwrap_or_else(|| format!("{e:?}"))
-}
-
-/// 全屏摄像头扫描：从服务端加载目标，使用本地 ORB 做识别与跟踪。
+/// 全屏摄像头扫描：从服务端加载目标，使用 TraceAR 做识别与跟踪。
 /// 默认隐藏所有控制层；长按画面显示控制层，再长按退出，浏览器返回也可退出。
 #[component]
 fn ScanOverlay(ctx: Ctx) -> impl IntoView {
