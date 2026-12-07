@@ -265,7 +265,7 @@ IPP 的 `media-col-database` 也对 4×6 给出了四边 margin=0 的条目；�
 | 媒体 | `POST /media?name=`、`DELETE /media/{name}`（删未引用的孤儿上传）、`GET /f/{name}`（支持 Range） |
 | 打印 | `GET /api/v1/printers`、`POST /api/v1/printers/probe-all`、`POST /api/v1/printers/connect`、`PATCH/DELETE /api/v1/printers/{id}`、`POST /api/v1/printers/scan`、`POST /api/v1/printers/{id}/probe`、`POST /api/v1/items/{id}/print`、`GET/DELETE /api/v1/print-jobs`（DELETE 清空已结束记录）、`POST /api/v1/print-jobs/{id}/{cancel,retry,release}` |
 | 家庭 | `GET/POST /families`、`POST /families/{id}/members` |
-| 分享 | `POST /share`、`GET /share/{token}` |
+| 分享 | `GET/POST /items/{id}/shares`、`GET /shares`、`DELETE /shares/{id}`、`GET /api/public/shares/{token}`、`GET /s/{token}`（分享页） |
 | 系统 | `GET /system/stats`、`POST /system/cleanup`、`POST /system/backup` |
 | 客户端 | `GET /api/app/latest`、`GET /api/app/download/{name}` |
 | 探针 | `GET /healthz`、`GET /readyz` |
@@ -306,6 +306,9 @@ Android 客户端默认从 GitHub Releases 更新。自建迭代时：把 APK �
 | 镜像内 `AR_DB_CACHE_MB=512` 与代码默认和文档的 64 冲突 | 小内存 NAS 上 24 连接页缓存有 OOM 风险 | `0.2.18-exp15` / `ad8e31e` |
 | 动态照片抽取在 async handler 里整段读入 64 MB 并逐字节倒扫，ffprobe 无超时 | 并发上传占满 worker、抬高内存峰值，畸形文件可能挂住请求 | `0.2.18-exp15` / `ad8e31e` |
 | Web 扫描单次目标上限 100 | 带视频作品超过 100 个时后面的目标扫不到 | `0.2.18-exp15` / `ad8e31e`（上限改为 200） |
+| 非法 `?subnet=` 静默回退全量扫描 | 填错网段时仍扫最多 6 个 /24、无任何提示 | `0.2.18-exp15` / `6d2aae9` |
+| 首次启动用 `trim()` 判断管理员口令长度却存原串；legacy DB 先搬主库再搬 WAL/SHM | 带首尾空白的口令入库与输入不一致；迁移中途崩溃可能遗留旧 WAL | `0.2.18-exp15` / `6d2aae9` |
+| `marker.html` 打印提示仍只让确认 `AR_PRINTER_HOST`；前端未构建页仍教旧 trunk 流程 | 用户找不到 Web 打印机管理入口；按提示构建的产物路径不对 | `0.2.18-exp15` / `6d2aae9` |
 
 ### 想先试最新功能与修复？可以基于实验分支自行构建
 
