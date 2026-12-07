@@ -703,15 +703,12 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
     // 相册顶栏「分享链接管理」弹层
     let share_mgmt = RwSignal::new(false);
     let member_mgmt = RwSignal::new(false);
-    let cycle_sort = move |_| {
-        if ctx.sort_taken.get() {
-            if ctx.sort_desc.get() { ctx.sort_desc.set(false); }
-            else { ctx.sort_taken.set(false); ctx.sort_desc.set(true); }
-        } else {
-            if ctx.sort_desc.get() { ctx.sort_desc.set(false); }
-            else { ctx.sort_taken.set(true); ctx.sort_desc.set(true); }
-        }
+    let sort_open = RwSignal::new(false);
+    let set_sort = move |taken: bool, desc: bool| {
+        ctx.sort_taken.set(taken);
+        ctx.sort_desc.set(desc);
         ctx.page.set(1);
+        sort_open.set(false);
         spawn_local(async move { load(ctx).await });
     };
 
@@ -997,11 +994,28 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
                                 <button class="btn" title="查看和管理成员上传的照片，不计入管理员作品"
                                     on:click=move |_| member_mgmt.set(true)>"成员照片管理"</button>
                             </Show>
-                            <button class="btn" title="切换排序：拍摄/添加时间，点击切换升序降序"
-                                on:click=cycle_sort>
-                                {move || format!("{} {}", if ctx.sort_taken.get() { "拍摄时间" } else { "添加时间" },
-                                    if ctx.sort_desc.get() { "↓" } else { "↑" })}
-                            </button>
+                            <div class="sort-wrap">
+                                <button class="btn" title="排序"
+                                    on:click=move |_| sort_open.update(|v| *v = !*v)>"⇅"</button>
+                                <Show when=move || sort_open.get()>
+                                    <div class="sort-pop">
+                                        <div class="sort-row">
+                                            <button class="sort-label" on:click=move |_| set_sort(true, true)>"拍摄时间"</button>
+                                            <button class="sort-arrow" class:active=move || ctx.sort_taken.get() && !ctx.sort_desc.get()
+                                                on:click=move |_| set_sort(true, false)>"↑"</button>
+                                            <button class="sort-arrow" class:active=move || ctx.sort_taken.get() && ctx.sort_desc.get()
+                                                on:click=move |_| set_sort(true, true)>"↓"</button>
+                                        </div>
+                                        <div class="sort-row">
+                                            <button class="sort-label" on:click=move |_| set_sort(false, true)>"添加时间"</button>
+                                            <button class="sort-arrow" class:active=move || !ctx.sort_taken.get() && !ctx.sort_desc.get()
+                                                on:click=move |_| set_sort(false, false)>"↑"</button>
+                                            <button class="sort-arrow" class:active=move || !ctx.sort_taken.get() && ctx.sort_desc.get()
+                                                on:click=move |_| set_sort(false, true)>"↓"</button>
+                                        </div>
+                                    </div>
+                                </Show>
+                            </div>
                         </Show>
                     </Show>
                     <Show when=move || ctx.nav.get() == Nav::Trash>
