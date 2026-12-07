@@ -8,7 +8,7 @@
 
 本仓库是服务端 + Web 管理端，覆盖账号、作品、媒体、打印、家庭、分享与客户端分发。Web 端内置全屏扫描：浏览器摄像头采集 → TraceAR 图像跟踪 → 用 homography 把关联视频原位贴到实体照片上；iOS/Android 浏览器可用，SDK 约 95 KiB。设备端客户端提供更稳的连续跟踪与性能，本服务通过 `/api/v1`、`/api/app/*` 把素材、匹配与分发能力开放给包括 PhotonCamera-ar-portrait、ar-portrait-Android 在内的任何客户端。
 
-- [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)：**后续推荐的 Android 客户端**。基于 Camera2，可探测厂商公开与隐藏相机 ID，直接切换超广角/主摄/长焦；包体明显更大，功能更多（LUT/色彩配方、不限张数高速连拍、多帧合成/超分辨率、多厂商动态照片、AI 虚化、幻影模式、AI 仿色、TraceAR 扫描/叠加）。
+- [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)：**后续推荐的 Android 客户端**。通过对 PhotonCamera 非官方修改而来，基于 Camera2，可探测厂商公开与隐藏相机 ID，直接切换超广角/主摄/长焦；包体明显更大，功能更多（LUT/色彩配方、不限张数高速连拍、多帧合成/超分辨率、多厂商动态照片、AI 虚化、幻影模式、AI 仿色、TraceAR 扫描/叠加）。
 - [ar-portrait-Android](https://github.com/Dimerry/ar-portrait-Android)：历史 Android 客户端。`main` 1.3.0 是**最后一个版本**，基于 CameraX，连接本服务后获得云端素材库、家庭、回收站、打印等功能，两者详细对比见 [Android 客户端版本比较](https://github.com/Dimerry/ar-portrait-Android#客户端版本比较)。；`offline` 1.3.0 起只做有限维护，是纯本地版本，不依赖也不能连接本服务。
 
 
