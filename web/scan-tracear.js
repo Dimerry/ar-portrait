@@ -236,8 +236,11 @@
         lostAfterMisses: 12,
         videoConstraints: {
           facingMode: { ideal: 'environment' },
-          width: { ideal: 1280 },
-          height: { ideal: 720 }
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+          focusMode: { ideal: "continuous" },
+          exposureMode: { ideal: "continuous" },
+          whiteBalanceMode: { ideal: "continuous" }
         }
       });
       if (state !== s) { tracker.dispose(); return; }
