@@ -132,36 +132,13 @@ pub fn fail(ctx: Ctx, e: api::ApiError) {
     toast(ctx, e.message);
 }
 
-/// 进入扫描时请求浏览器全屏。必须由用户手势同步触发（按钮点击），
-/// 否则浏览器会以「缺少用户激活」拒绝；服务端无法代替浏览器决定。
-fn request_scan_fullscreen() {
-    if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
-        if doc.fullscreen_element().is_none() {
-            if let Some(el) = doc.document_element() {
-                let _ = el.request_fullscreen();
-            }
-        }
-    }
-}
-
-fn exit_scan_fullscreen() {
-    if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
-        if doc.fullscreen_element().is_some() {
-            let _ = doc.exit_fullscreen();
-        }
-    }
-}
-
 /// 主页面标题右侧共用的全屏扫描入口。
 #[component]
 pub fn ScanButton(ctx: Ctx) -> impl IntoView {
     view! {
         <button class="btn scan-btn" type="button" title="进入全屏扫描识别"
             aria-label="进入全屏扫描识别"
-            on:click=move |_| {
-                request_scan_fullscreen();
-                ctx.scan_open.set(true);
-            }>
+            on:click=move |_| ctx.scan_open.set(true)>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
                 <path d="M4 8V5a1 1 0 011-1h3M16 4h3a1 1 0 011 1v3M20 16v3a1 1 0 01-1 1h-3M8 20H5a1 1 0 01-1-1v-3"/>
                 <path d="M4 12h16"/>
@@ -2744,7 +2721,6 @@ fn ScanOverlay(ctx: Ctx) -> impl IntoView {
             if closing.replace(true) {
                 return;
             }
-            exit_scan_fullscreen();
             ctx.scan_open.set(false);
             if pushed.replace(false) {
                 if let Ok(h) = window().history() {
@@ -2871,10 +2847,7 @@ fn ScanOverlay(ctx: Ctx) -> impl IntoView {
             }));
         });
     }
-    on_cleanup(move || {
-        run_scan_cleanup();
-        exit_scan_fullscreen();
-    });
+    on_cleanup(run_scan_cleanup);
 
     let cancel_up = cancel_press.clone();
     let cancel_leave = cancel_press.clone();
