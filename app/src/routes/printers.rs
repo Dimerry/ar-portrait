@@ -653,15 +653,8 @@ pub async fn patch(
     .bind(now())
     .execute(&mut *tx)
     .await?;
-    // 不允许出现「没有默认打印机」：若清掉了唯一默认，把最早的一台设为默认
-    let has_default: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM printers WHERE is_default=1")
-        .fetch_one(&mut *tx)
-        .await?;
-    if has_default == 0 {
-        sqlx::query("UPDATE printers SET is_default=1 WHERE id=(SELECT id FROM printers ORDER BY created_at LIMIT 1)")
-            .execute(&mut *tx)
-            .await?;
-    }
+    // 允许显式取消唯一默认：打印解析会回落到最早创建的一台，不再立刻把同一台设回，
+    // 否则用户看到的是“取消默认无效”。删除打印机时仍会自动补一台默认。
     tx.commit().await?;
 
     let r = sqlx::query(&format!("SELECT {COLS} FROM printers WHERE id=?1"))

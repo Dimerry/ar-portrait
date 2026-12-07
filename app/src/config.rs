@@ -4,6 +4,8 @@ use std::path::PathBuf;
 pub struct Config {
     pub port: u16,
     pub data_dir: PathBuf,
+    /// 边框字体目录；默认 /app/fonts，本地运行可用 AR_FONT_DIR 指到仓库内。
+    pub font_dir: PathBuf,
     pub public_url: Option<String>,
     pub session_days: i64,
     pub max_upload_mb: u64,
@@ -68,6 +70,8 @@ impl Config {
         let cfg = Self {
             port: env_u64("AR_PORT", 8090) as u16,
             data_dir,
+            font_dir: env_path("AR_FONT_DIR")
+                .unwrap_or_else(|| PathBuf::from("/app/fonts")),
             public_url: std::env::var("AR_PUBLIC_URL")
                 .ok()
                 .filter(|s| !s.trim().is_empty()),

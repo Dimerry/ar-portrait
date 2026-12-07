@@ -185,11 +185,20 @@ pub async fn login(
     .await?;
 
     let Some(row) = row else {
+        // 用户不存在也跑一次等价代价的 Argon2，削弱“查无此人立即返回”的时间侧信道。
+        let _ = tokio::task::spawn_blocking(|| {
+            let _ = crate::auth::hash_password("ar-portrait-timing-dummy");
+        })
+        .await;
         record_failure(&key);
         record_failure(&ip_key);
         return Err(ApiError::InvalidCredentials);
     };
     if row.disabled != 0 {
+        let _ = tokio::task::spawn_blocking(|| {
+            let _ = crate::auth::hash_password("ar-portrait-timing-dummy");
+        })
+        .await;
         record_failure(&key);
         record_failure(&ip_key);
         return Err(ApiError::InvalidCredentials);

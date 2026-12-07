@@ -720,10 +720,8 @@ pub fn PrintQueuePage(ctx: Ctx) -> impl IntoView {
                         // 任何未结束的任务都可以取消：卡在「已提交 / 打印中」的也需要能手动止损
                         let can_cancel = !matches!(j.status.as_str(), "done" | "canceled");
                         let can_retry = j.status == "failed" || j.status == "canceled";
-                        // 排队中才可改；管理员放行后普通用户不能再改；marker 目标图版式不走预览编辑器
-                        let can_edit = j.status == "queued"
-                            && (admin || !j.approved)
-                            && j.variant.as_deref() != Some("marker");
+                        // 排队中才可改；管理员放行后普通用户不能再改。
+                        let can_edit = j.status == "queued" && (admin || !j.approved);
                         let cancel_msg = if matches!(j.status.as_str(), "submitted" | "printing") {
                             "该任务可能已经发送到打印机。取消会尝试撤回 CUPS 作业，但已经输出的纸张无法收回。仍要取消？"
                         } else {
@@ -1497,7 +1495,7 @@ pub fn SystemPage(ctx: Ctx) -> impl IntoView {
     let cleanup = move |_| {
         let keep = days.get().parse::<i64>().unwrap_or(7);
         let span = if keep <= 0 { "1 小时".to_string() } else { format!("{keep} 天") };
-        if !confirm(&format!("删除 {span}以前生成的衍生缓存（目标图 / 拼版），打印时按需重建？")) {
+        if !confirm(&format!("删除 {span}以前生成的衍生缓存（拼版 / 边框，含历史目标图），打印时按需重建？")) {
             return;
         }
         spawn_local(async move {
@@ -1764,7 +1762,7 @@ pub fn SystemPage(ctx: Ctx) -> impl IntoView {
                         {move || if precompiling.get() { "预编译中…" } else { "预编译扫描目标" }}
                     </button>
                 </div>
-                <p class="muted small">"清理只影响目标图 / 拼版 PNG，下次打印按需重建；相册原件与数据库不受影响。"</p>
+                <p class="muted small">"清理只影响拼版 / 边框和历史目标图 PNG，下次打印按需重建；相册原件与数据库不受影响。"</p>
             </div>
         </section>
 

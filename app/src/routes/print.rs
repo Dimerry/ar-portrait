@@ -35,7 +35,7 @@ pub struct PrintReq {
     /// 4x6 / 5x7 / A4 / A6
     pub paper: Option<String>,
     pub note: Option<String>,
-    /// photo（默认，作品原图）/ marker（目标图单页版式）
+    /// photo（作品原图）；历史 `marker` 值会被拒绝。
     pub variant: Option<String>,
     /// 指定打印机（printers.id），缺省用默认打印机
     pub printer_id: Option<String>,
@@ -58,13 +58,6 @@ pub struct PrintReq {
     pub border_font: Option<String>,
     #[serde(default)]
     pub border_size: Option<i64>,
-}
-
-fn clean_variant(v: Option<&str>) -> String {
-    match v.unwrap_or("photo").trim().to_ascii_lowercase().as_str() {
-        "marker" => "marker".to_string(),
-        _ => "photo".to_string(),
-    }
 }
 
 fn clean_paper(p: Option<&str>, default: &str) -> String {
@@ -216,15 +209,19 @@ pub async fn create(
     }
 
     let copies = req.copies.unwrap_or(1).clamp(1, 20);
-    let variant = clean_variant(req.variant.as_deref());
-    let paper = if variant == "marker" {
-        crate::routes::marker::clean_paper(req.paper.as_deref())
-    } else {
-        clean_paper(
-            req.paper.as_deref(),
-            &crate::routes::printers::default_media(&st).await,
-        )
-    };
+    if req
+        .variant
+        .as_deref()
+        .map(|v| v.trim().eq_ignore_ascii_case("marker"))
+        .unwrap_or(false)
+    {
+        return Err(ApiError::BadRequest("目标图功能已移除，请直接打印照片".into()));
+    }
+    let variant = "photo".to_string();
+    let paper = clean_paper(
+        req.paper.as_deref(),
+        &crate::routes::printers::default_media(&st).await,
+    );
     let note = req
         .note
         .as_deref()
@@ -680,8 +677,8 @@ pub struct BorderOverlayQuery {
 
 /// GET /api/v1/print-jobs/border-fonts —— 当前服务端真实可用的边框字体。
 /// 客户端只展示这里返回的 id，避免自定义镜像缺少字体文件时选了也打印不出来。
-pub async fn border_fonts(_user: AuthUser) -> Json<Vec<Value>> {
-    let fonts = crate::routes::marker::available_border_fonts()
+pub async fn border_fonts(State(st): State<AppState>, _user: AuthUser) -> Json<Vec<Value>> {
+    let fonts = crate::routes::marker::available_border_fonts(&st)
         .into_iter()
         .map(|spec| json!({ "id": spec.id, "label": spec.label }))
         .collect();
@@ -1047,7 +1044,7 @@ pub async fn detail(
         .get::<Option<String>, _>("variant")
         .unwrap_or_else(|| "photo".into());
     let item_id: String = row.get("item_id");
-    let items = if variant == "photo" || variant == "marker" {
+    let items = if variant == "photo" {
         authorized_items(&st, &user, std::slice::from_ref(&item_id)).await?
     } else {
         sheet_items(&st, &id).await?
@@ -1186,9 +1183,7 @@ pub async fn patch(
         "4x6".to_string()
     } else {
         match body.paper.as_deref() {
-            Some(p) if variant == "sheet" || variant == "marker" => {
-                crate::routes::marker::clean_paper(Some(p))
-            }
+            Some(p) if variant == "sheet" => crate::routes::marker::clean_paper(Some(p)),
             Some(p) => clean_paper(Some(p), &default_paper),
             None => row
                 .get::<Option<String>, _>("paper")
@@ -1914,18 +1909,8 @@ async fn dispatch_once(st: &AppState) -> anyhow::Result<()> {
             height,
         };
 
-        // 目标图需要先把单页版式渲染出来；拼版/证件照需要先把多格合成；失败直接置 failed，不阻塞队列
-        let path = if variant == "marker" {
-            let mpaper = crate::routes::marker::clean_paper(paper.as_deref());
-            match crate::routes::marker::ensure_marker(st, &item_id, &image, &mpaper, 300).await {
-                Ok(p) => p,
-                Err(e) => {
-                    let msg = format!("目标图生成失败：{e}");
-                    set_status(st, &id, "queued", "failed", Some(msg.as_str())).await?;
-                    continue;
-                }
-            }
-        } else if variant == "idphoto" {
+        // 拼版/证件照需要先把多格合成；失败直接置 failed，不阻塞队列
+        let path = if variant == "idphoto" {
             // 证件照固定 4×6，忽略历史数据里可能存在的其他纸张
             paper = Some("4x6".to_string());
             let items = sheet_items(st, &id).await?;

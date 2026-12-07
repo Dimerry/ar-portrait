@@ -204,15 +204,8 @@ async fn main() -> anyhow::Result<()> {
             get(routes::share::public_meta),
         )
         .route("/p/{token}/{name}", get(routes::share::public_file))
-        // 分享页目标图：独立前缀，避免与 /p/{token}/{name} 的动态段冲突
-        .route(
-            "/share-marker/{token}/marker.png",
-            get(routes::marker::public_image),
-        )
         // 打印队列：打印机未接入时仅入队（AR_PRINTER_HOST 为空）
         .route("/api/v1/items/{id}/print", post(routes::print::create))
-        .route("/api/v1/items/{id}/marker.png", get(routes::marker::image))
-        .route("/api/v1/marker-info", get(routes::marker::info))
         .route(
             "/api/v1/print-jobs",
             get(routes::print::list).delete(routes::print::clear),
@@ -313,8 +306,6 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/api/v1/media/{name}", delete(routes::media::delete_upload))
         .route("/f/{name}", get(routes::media::serve))
-        // 目标图页承载打印版式与二维码；播放页已下线。
-        .route("/marker/{id}", get(routes::marker::page))
         .route("/s/{token}", get(routes::share::page))
         // 前端：/ 与 /next 均为 Leptos 壳（旧单文件壳已下线）
         .route("/", get(routes::web::root))

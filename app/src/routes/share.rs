@@ -253,7 +253,7 @@ async fn resolve(st: &AppState, token: &str) -> ApiResult<ShareRow> {
     })
 }
 
-/// 分享页打开成功后发一枚 HttpOnly cookie，文件/目标图必须带它才能取。
+/// 分享页打开成功后发一枚 HttpOnly cookie，文件请求必须带它才能取。
 /// cookie 值用 share_links.id（随机 UUID，不在 URL/页面响应中出现），不是 token 的
 /// 可推导哈希：只有真正打开过分享页的人才能拿到；只拿文件直链无法伪造。
 pub(crate) fn grant_name(token: &str) -> String {
@@ -278,17 +278,7 @@ pub(crate) fn require_grant(headers: &HeaderMap, token: &str, share_id: &str) ->
     Ok(())
 }
 
-/// 目标图公开路由用：解析 token 后按 share.id 校验页面 cookie，返回 item_id。
-pub(crate) async fn resolve_granted_item(
-    st: &AppState,
-    headers: &HeaderMap,
-    token: &str,
-) -> ApiResult<String> {
-    let share = resolve(st, token).await?;
-    require_grant(headers, token, &share.id)?;
-    Ok(share.item_id)
-}
-
+/// 分享文件路由用：解析 token 后按 share.id 校验页面 cookie，返回 item_id。
 /// 分享页数据：公开只读，不暴露 owner、备注等隐私字段
 pub async fn public_meta(
     State(st): State<AppState>,
@@ -315,16 +305,31 @@ pub async fn public_meta(
     };
 
     // 原子扣减：并发打开同一链接也不会超过 max_uses；0 表示不限。
-    let affected = sqlx::query(
-        "UPDATE share_links SET uses=uses+1 WHERE token_hash=?1 \
-         AND (max_uses=0 OR uses<max_uses)",
-    )
-    .bind(auth::sha256_hex(token.as_bytes()))
-    .execute(&st.pool)
-    .await?
-    .rows_affected();
-    if affected == 0 {
-        return Err(ApiError::NotFound("分享链接已达访问次数上限".into()));
+    // 已有本分享的 grant cookie（刷新/回退）或浏览器预取时不重复计数；
+    // 预取也不下发 cookie，避免真正的打开反而被当成已访问。
+    let already_granted = require_grant(&headers, &token, &share.id).is_ok();
+    let prefetch = headers
+        .get("sec-purpose")
+        .or_else(|| headers.get("purpose"))
+        .and_then(|v| v.to_str().ok())
+        .map(|v| {
+            let v = v.to_ascii_lowercase();
+            v.contains("prefetch") || v.contains("preview")
+        })
+        .unwrap_or(false);
+    let consume = !already_granted && !prefetch;
+    if consume {
+        let affected = sqlx::query(
+            "UPDATE share_links SET uses=uses+1 WHERE token_hash=?1 \
+             AND (max_uses=0 OR uses<max_uses)",
+        )
+        .bind(auth::sha256_hex(token.as_bytes()))
+        .execute(&st.pool)
+        .await?
+        .rows_affected();
+        if affected == 0 {
+            return Err(ApiError::NotFound("分享链接已达访问次数上限".into()));
+        }
     }
 
     let name = grant_name(&token);
@@ -334,7 +339,7 @@ pub async fn public_meta(
     } else {
         ""
     };
-    // 只给分享页本身发这枚 cookie；文件/目标图路由用 require_grant 校验。
+    // 只给分享页本身发这枚 cookie；文件路由用 require_grant 校验。
     let cookie = format!("{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800{secure}");
     let mut resp = Json(json!({
         "title": title,
@@ -345,14 +350,16 @@ pub async fn public_meta(
         "durationMs": duration,
         "expiresAt": share.expires_at,
         "maxUses": share.max_uses,
-        "uses": share.uses + 1,
+        "uses": share.uses + i64::from(consume),
     }))
     .into_response();
-    resp.headers_mut().insert(
-        axum::http::header::SET_COOKIE,
-        HeaderValue::from_str(&cookie)
-            .map_err(|e| ApiError::Internal(anyhow::anyhow!("share cookie: {e}")))?,
-    );
+    if consume || already_granted {
+        resp.headers_mut().insert(
+            axum::http::header::SET_COOKIE,
+            HeaderValue::from_str(&cookie)
+                .map_err(|e| ApiError::Internal(anyhow::anyhow!("share cookie: {e}")))?,
+        );
+    }
     Ok(resp)
 }
 

@@ -869,6 +869,11 @@ input[type="password"]:focus, input[type="search"]:focus {
 .tune-reset { display: flex; justify-content: flex-end; margin-top: 8px; }
 .tune-row .field { margin: 0; flex: 1 1 120px; }
 .tune-row input[type=range] { width: 100%; }
+@media (max-width: 560px) {
+  /* 四控件挤一行时每个只剩 ~70px，滑块抓不住；窄屏改为两列换行。 */
+  .tune-row.even { flex-wrap: wrap; }
+  .tune-row.even .field { flex: 1 1 45%; }
+}
 
 /* 打印预览：滚轮缩放 / 按住拖动 */
 .sheet-preview { cursor: grab; user-select: none; touch-action: none; }
@@ -1118,10 +1123,6 @@ input[type="password"]:focus, input[type="search"]:focus {
 .scan-status { font-size: 13px; line-height: 1.4; }
 .scan-ar-status { color: #7dd3fc !important; font-size: 12px; line-height: 1.4; }
 .scan-err { color: #fecaca; font-size: 12.5px; line-height: 1.45; }
-.scan-overlay.scan-ui-hidden .scan-bottom {
-  opacity: 0;
-  visibility: hidden;
-}
 .scan-ai-info {
   font-size: 11.5px;
   line-height: 1.45;
@@ -1135,26 +1136,26 @@ input[type="password"]:focus, input[type="search"]:focus {
 /* 相册排序：整行可点，只有当前字段显示当前方向 */
 .sort-wrap { position: relative; display: inline-flex; }
 .sort-trigger { display: inline-flex; align-items: center; gap: 6px; }
-.sort-caret { font-size: 10px; color: #94a3b8; }
+.sort-caret { font-size: 10px; color: var(--muted); }
 .sort-backdrop {
   position: fixed; inset: 0; z-index: 29; background: transparent;
 }
 .sort-pop {
   position: absolute; right: 0; top: calc(100% + 8px); z-index: 30;
   width: 190px; padding: 8px; border-radius: 12px;
-  background: #fff; border: 1px solid #e2e5ec;
-  box-shadow: 0 14px 36px rgba(15, 23, 42, .18);
+  background: var(--card); border: 1px solid var(--line);
+  box-shadow: var(--shadow-strong);
 }
 .sort-head {
-  padding: 4px 8px 7px; font-size: 11px; color: #94a3b8;
+  padding: 4px 8px 7px; font-size: 11px; color: var(--muted);
   letter-spacing: .04em;
 }
 .sort-row {
   display: flex; width: 100%; align-items: center; gap: 6px;
   padding: 9px 8px; border: 0; border-radius: 8px; background: transparent;
-  color: #1f2937; font-size: 13px; text-align: left; cursor: pointer;
+  color: var(--text); font-size: 13px; text-align: left; cursor: pointer;
 }
-.sort-row:hover { background: #f8fafc; }
-.sort-row.active { background: #eff6ff; color: #1d4ed8; font-weight: 600; }
+.sort-row:hover { background: var(--bg); }
+.sort-row.active { background: var(--brand-soft); color: var(--brand); font-weight: 600; }
 .sort-label { flex: 1; }
-.sort-dir { color: #2f80ed; font-size: 16px; font-weight: 700; }
+.sort-dir { color: var(--brand); font-size: 16px; font-weight: 700; }

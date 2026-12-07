@@ -117,17 +117,16 @@ pub fn toast(ctx: Ctx, msg: impl Into<String>) {
     ctx.toast.set(Some(msg.into()));
     let seq = ctx.toast_seq.get().wrapping_add(1);
     ctx.toast_seq.set(seq);
-    let cb = Closure::<dyn FnMut()>::new(move || {
+    let cb = Closure::once_into_js(move || {
         // 旧 toast 的计时器不能把新 toast 提前清掉。
         if ctx.toast_seq.get() == seq {
             ctx.toast.set(None);
         }
     });
     let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(
-        cb.as_ref().unchecked_ref(),
+        cb.unchecked_ref::<js_sys::Function>(),
         2400,
     );
-    cb.forget();
 }
 
 pub fn fail(ctx: Ctx, e: api::ApiError) {
@@ -481,7 +480,7 @@ fn Login(ctx: Ctx) -> impl IntoView {
         <div class="login-wrap">
             <form class="login-card" on:submit=submit>
                 <h1>"AR Portrait"</h1>
-                <p class="muted">"家里的 AR 相册 · 打印目标图 · 手机扫图看动起来"</p>
+                <p class="muted">"家里的 AR 相册 · 打印照片 · 手机扫图看动起来"</p>
                 <label class="field">
                     <span>"账号"</span>
                     <input type="text" autocomplete="username"
@@ -1250,6 +1249,47 @@ pub fn PrintDialog(ctx: Ctx, draft: RwSignal<Option<PrintDraft>>, on_saved: Call
             printers.set(r.printers);
         }
     });
+    let border_fonts = RwSignal::new(Vec::<BorderFont>::new());
+    // 字体清单由服务端按实际存在的文件下发；本地/自定义镜像缺字体时不再让用户白选。
+    spawn_local(async move {
+        let Ok(fonts) = api::get::<Vec<BorderFont>>("/api/v1/print-jobs/border-fonts").await else {
+            return;
+        };
+        let ids: Vec<String> = fonts.iter().map(|f| f.id.clone()).collect();
+        let first = ids.first().cloned().unwrap_or_default();
+        border_fonts.set(fonts);
+        draft.update(|d| {
+            if let Some(d) = d {
+                if !ids.iter().any(|id| id == &d.border_font) {
+                    d.border_font = first;
+                }
+            }
+        });
+    });
+
+    // 字体清单晚于草稿加载时，也把无效的默认字体收敛到第一项。
+    Effect::new(move |_| {
+        let fonts = border_fonts.get();
+        if fonts.is_empty() {
+            // 服务端没有可用字体时不允许开启自定义边框，避免提交后 400。
+            draft.update(|d| {
+                if let Some(d) = d {
+                    if d.border_custom {
+                        d.border_custom = false;
+                    }
+                }
+            });
+            return;
+        }
+        let first = fonts[0].id.clone();
+        draft.update(|d| {
+            if let Some(d) = d {
+                if !fonts.iter().any(|f| f.id == d.border_font) {
+                    d.border_font = first;
+                }
+            }
+        });
+    });
 
     // 打印机能力：从 CUPS PPD 读无边距/质量/颜色/纸张类型，不在前端写死。
     let caps = RwSignal::new(PrinterCaps::default());
@@ -1950,7 +1990,7 @@ pub fn PrintDialog(ctx: Ctx, draft: RwSignal<Option<PrintDraft>>, on_saved: Call
                                                     <option value="0" selected=move || draft.get().map(|d| !d.border_custom && d.margin_mm == 0).unwrap_or(true)>"无边距"</option>
                                                     <option value="3" selected=move || draft.get().map(|d| !d.border_custom && d.margin_mm == 3).unwrap_or(false)>"默认边距（3mm）"</option>
                                                     <option value="fill" selected=move || draft.get().map(|d| !d.border_custom && d.margin_mm < 0).unwrap_or(false)>"铺满"</option>
-                                                    {(!is_sheet && !is_id).then(|| view! {
+                                                    {(!is_sheet && !is_id && !border_fonts.get().is_empty()).then(|| view! {
                                                         <option value="custom" selected=move || draft.get().map(|d| d.border_custom).unwrap_or(false)>"自定义边框"</option>
                                                     })}
                                                 </select></label>
@@ -1975,15 +2015,16 @@ pub fn PrintDialog(ctx: Ctx, draft: RwSignal<Option<PrintDraft>>, on_saved: Call
                                                 let v = event_target_value(&ev);
                                                 draft.update(|d| if let Some(d)=d { d.border_font = v; });
                                             }>
-                                                <option value="genyo" selected=move || draft.get().map(|d| d.border_font == "genyo").unwrap_or(true)>"源云明体 GenYo"</option>
-                                                <option value="genryu" selected=move || draft.get().map(|d| d.border_font == "genryu").unwrap_or(false)>"源流明体 GenRyu"</option>
-                                                <option value="genwan" selected=move || draft.get().map(|d| d.border_font == "genwan").unwrap_or(false)>"源云圆体 GenWan"</option>
-                                                <option value="genseki" selected=move || draft.get().map(|d| d.border_font == "genseki").unwrap_or(false)>"源石黑体 GenSeki"</option>
-                                                <option value="gensen" selected=move || draft.get().map(|d| d.border_font == "gensen").unwrap_or(false)>"源流圆体 GenSen"</option>
-                                                <option value="nowar" selected=move || draft.get().map(|d| d.border_font == "nowar").unwrap_or(false)>"有爱圆体 Nowar Subset"</option>
-                                                <option value="source-han-serif" selected=move || draft.get().map(|d| d.border_font == "source-han-serif").unwrap_or(false)>"思源宋体 Source Han Serif"</option>
-                                                <option value="unifont" selected=move || draft.get().map(|d| d.border_font == "unifont").unwrap_or(false)>"Unifont"</option>
-                                                <option value="eshanbei" selected=move || draft.get().map(|d| d.border_font == "eshanbei").unwrap_or(false)>"峨山碑体（完整版）"</option>
+                                                {move || border_fonts.get().into_iter().map(|f| {
+                                                    let id = f.id;
+                                                    let sel = id.clone();
+                                                    let label = if f.label.is_empty() { id.clone() } else { f.label };
+                                                    view! {
+                                                        <option value=id.clone() selected=move || draft.get().map(|d| d.border_font == sel).unwrap_or(false)>
+                                                            {label}
+                                                        </option>
+                                                    }
+                                                }).collect_view()}
                                             </select></label>
                                         <label class="field"><span>"字号（pt）"</span>
                                             <input type="number" min="1" max="72" inputmode="numeric"
@@ -2912,9 +2953,8 @@ fn ScanOverlay(ctx: Ctx) -> impl IntoView {
     let ar_ref = NodeRef::<html::Div>::new();
     let status = RwSignal::new(String::from("正在打开摄像头…"));
     let err = RwSignal::new(String::new());
-    // 默认只显示摄像头和 AR 覆盖层；长按画面显示控制层，再长按退出。
-    // 默认展开：扫描/摄像头/目标库错误在首个 .scan-bottom 里，不能等长按才看见。
-    let ui_visible = RwSignal::new(true);
+    // 控制层默认隐藏；状态/错误固定显示在 scan-bottom，长按画面显示控制层。
+    let ui_visible = RwSignal::new(false);
     let muted = RwSignal::new(true);
     let torch_on = RwSignal::new(false);
 
@@ -3135,7 +3175,7 @@ fn ScanOverlay(ctx: Ctx) -> impl IntoView {
                 {move || (!err.get().is_empty()).then(|| view! {
                     <div id="scan-err" class="scan-err">{move || err.get()}</div>
                 })}
-                <div class="scan-ai-info">"TraceAR 图像跟踪"</div>
+                <div class="scan-ai-info">"TraceAR 图像跟踪 · 长按画面显示控制层"</div>
                 <div id="scan-status" class="scan-status">{move || status.get()}</div>
                 <div id="scan-ar-status" class="scan-ar-status"></div>
                 <div id="scan-buffer" class="scan-buffer"></div>

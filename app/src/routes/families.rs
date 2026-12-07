@@ -352,7 +352,7 @@ pub async fn items(
     .fetch_one(&st.pool)
     .await?;
     let rows: Vec<Item> = sqlx::query_as(
-        r#"SELECT i.id, i.owner_id, i.title, i.note, i.image_name, i.video_name, i.target_name,
+        r#"SELECT i.id, i.owner_id, i.title, i.note, i.image_name, i.video_name,
                   i.status, i.family_id, i.taken_at, i.duration_ms, i.width, i.height,
                   i.size_bytes, i.sha256, i.created_at, i.updated_at, i.deleted_at
            FROM family_album a JOIN items i ON i.id=a.item_id

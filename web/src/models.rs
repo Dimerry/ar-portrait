@@ -226,6 +226,14 @@ pub struct SlotLayout {
 pub struct BorderMeta {}
 
 #[derive(Debug, Clone, Default, Deserialize)]
+pub struct BorderFont {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LayoutResp {
     #[serde(default)]

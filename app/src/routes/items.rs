@@ -18,7 +18,6 @@ pub struct Item {
     pub note: String,
     pub image_name: String,
     pub video_name: Option<String>,
-    pub target_name: Option<String>,
     pub status: String,
     pub family_id: Option<String>,
     pub taken_at: Option<String>,
@@ -72,7 +71,7 @@ pub struct ListResp {
     pub total: i64,
 }
 
-const COLS: &str = "id, owner_id, title, note, image_name, video_name, target_name, status, family_id, \
+const COLS: &str = "id, owner_id, title, note, image_name, video_name, status, family_id, \
                     taken_at, duration_ms, width, height, size_bytes, sha256, created_at, updated_at, deleted_at";
 
 pub async fn list(
@@ -156,7 +155,7 @@ pub async fn list(
 
     let sort_col = match q.sort.as_deref() {
         Some("added") => "created_at",
-        _ => "COALESCE(taken_at, created_at)",
+        _ => "COALESCE(datetime(taken_at), datetime(created_at), created_at)",
     };
     let order = match q.order.as_deref() {
         Some("asc") => "ASC",
@@ -255,7 +254,6 @@ pub struct CreateReq {
     pub note: Option<String>,
     pub image_name: String,
     pub video_name: Option<String>,
-    pub target_name: Option<String>,
     pub taken_at: Option<String>,
     pub family_id: Option<String>,
     pub duration_ms: Option<i64>,
@@ -301,7 +299,17 @@ fn title_from_taken_at(s: &str) -> Option<String> {
         .map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string())
 }
 
-/// EXIF 的墙上时间没有时区；本部署按东八区解释，保留原数字供排序/显示。
+/// 所有入库的 `taken_at` 统一折算成 UTC RFC3339，避免 EXIF 的 +08:00、
+/// 客户端本地偏移和 UTC Z 混在 TEXT 列里无法跨时区比较。
+fn taken_at_utc(s: &str) -> Option<String> {
+    let t = chrono::DateTime::parse_from_rfc3339(s.trim()).ok()?;
+    Some(
+        t.with_timezone(&chrono::Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    )
+}
+
+/// EXIF 的墙上时间没有时区；本部署按东八区解释，入库前再由 taken_at_utc 转 UTC。
 fn taken_at_from_exif_title(s: &str) -> Option<String> {
     if s.len() != 19 { return None; }
     chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").ok()?;
@@ -379,16 +387,6 @@ pub async fn create(
             return Err(ApiError::BadRequest("拍摄时间格式不合法".into()));
         }
     }
-    let target_name = req
-        .target_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if let Some(t) = target_name {
-        if t.chars().count() > 120 {
-            return Err(ApiError::BadRequest("目标名最多 120 字".into()));
-        }
-    }
     if let Some(sha) = req.sha256.as_deref() {
         if !sha.is_empty() && (sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit())) {
             return Err(ApiError::BadRequest("sha256 必须是 64 位十六进制".into()));
@@ -421,6 +419,8 @@ pub async fn create(
         .and_then(taken_at_from_exif_title)
         .or(req_taken_at.clone())
         .unwrap_or_else(|| ts.clone());
+    // EXIF 生成值是 +08:00，客户端可能给任意偏移；统一转 UTC 入库。
+    let taken_at = taken_at_utc(&taken_at).unwrap_or(taken_at);
     let fallback_title = exif_title
         .or_else(|| req_taken_at.as_deref().and_then(title_from_taken_at))
         .unwrap_or_else(|| ts[..19].replace('T', " "));
@@ -442,10 +442,10 @@ pub async fn create(
 
     let mut tx = st.pool.begin().await?;
     sqlx::query(
-        r#"INSERT INTO items (id, owner_id, title, note, image_name, video_name, target_name, status,
+        r#"INSERT INTO items (id, owner_id, title, note, image_name, video_name, status,
                               family_id, taken_at, duration_ms, width, height, size_bytes, sha256,
                               original_video_name, created_at, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?17)"#,
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16)"#,
     )
     .bind(&id)
     .bind(&user.id)
@@ -453,7 +453,6 @@ pub async fn create(
     .bind(&note)
     .bind(&req.image_name)
     .bind(&video_name)
-    .bind(target_name)
     .bind(status)
     .bind(&req.family_id)
     .bind(&taken_at)
@@ -539,8 +538,10 @@ pub async fn update(
         vals.push(Some(n.clone()));
     }
     if let Some(t) = req.taken_at.as_ref() {
+        let norm = taken_at_utc(t)
+            .ok_or_else(|| ApiError::BadRequest("拍摄时间格式不合法".into()))?;
         sets.push("taken_at = ?");
-        vals.push(Some(t.clone()));
+        vals.push(Some(norm));
     }
     // 归属变更需单独校验：只能由作品拥有者/管理员操作，且目标家庭必须有 owner/editor 身份；
     // 同时同步 family_album，避免 items.family_id 与家庭相册表不一致导致「作品凭空出现/消失」。
@@ -822,7 +823,7 @@ pub async fn stats(State(st): State<AppState>, user: AuthUser) -> ApiResult<Json
 /// - 以该作品为主体的打印任务整体取消/删除；拼版任务里只移除该作品并重算 transforms；
 /// - 转码/探测作业置为 canceled，避免删除后 worker 继续生成残留文件；
 /// - 分享、家庭相册由 `items` 的 ON DELETE CASCADE 清理；
-/// - 最后尽力删除媒体原文件、缩略图、目标图与 tracear 缓存；仍被其他作品引用的文件会跳过。
+/// - 最后尽力删除媒体原文件、缩略图、历史目标图与 tracear 缓存；仍被其他作品引用的文件会跳过。
 pub async fn empty_trash(
     State(st): State<AppState>,
     user: AuthUser,
@@ -835,12 +836,11 @@ pub async fn empty_trash(
         id: String,
         image_name: String,
         video_name: Option<String>,
-        target_name: Option<String>,
         original_image_name: Option<String>,
         original_video_name: Option<String>,
     }
 
-    let sql = "SELECT id, image_name, video_name, target_name, original_image_name, original_video_name \
+    let sql = "SELECT id, image_name, video_name, original_image_name, original_video_name \
                FROM items WHERE deleted_at IS NOT NULL AND owner_id = ?";
     let q = sqlx::query_as::<_, TrashedItem>(sql).bind(&user.id);
     let rows = q.fetch_all(&st.pool).await?;
@@ -977,7 +977,6 @@ pub async fn empty_trash(
         for n in [
             Some(r.image_name.as_str()),
             r.video_name.as_deref(),
-            r.target_name.as_deref(),
             r.original_image_name.as_deref(),
             r.original_video_name.as_deref(),
         ]
@@ -991,12 +990,11 @@ pub async fn empty_trash(
             }
         }
     }
-    // 仍被其他作品引用的文件不能删（历史上允许 target_name 自行传入，
-    // 避免把别人还在用的文件一起删掉；上传文件名本身是 UUID，正常不会共用）
+    // 仍被其他作品引用的文件不能删（上传文件名本身是 UUID，正常不会共用）
     let mut removable: Vec<String> = Vec::new();
     for name in names {
         let used: Option<i64> = sqlx::query_scalar(
-            "SELECT 1 FROM items WHERE image_name=?1 OR video_name=?1 OR target_name=?1 \
+            "SELECT 1 FROM items WHERE image_name=?1 OR video_name=?1 \
              OR original_image_name=?1 OR original_video_name=?1 LIMIT 1",
         )
         .bind(&name)
@@ -1040,7 +1038,7 @@ pub async fn empty_trash(
                 }
             }
         }
-        // 目标图缓存：derived/marker-<itemId>-<paper>-<dpi>-<h>.png
+        // 历史目标图缓存（已下线，仅清理旧文件）：derived/marker-<itemId>-*.png
         if let Ok(rd) = std::fs::read_dir(&derived_dir) {
             let prefixes: Vec<String> = item_ids.iter().map(|id| format!("marker-{id}-")).collect();
             for entry in rd.flatten() {

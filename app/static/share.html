@@ -254,7 +254,7 @@
   async function boot(){
     let meta;
     try{
-      // 分享页 meta 会下发 HttpOnly 的页面授权 cookie；图片/视频/目标图请求必须带上它。
+      // 分享页 meta 会下发 HttpOnly 的页面授权 cookie；图片/视频请求必须带上它。
       const r = await fetch("/api/public/shares/" + encodeURIComponent(token), {
         credentials: "same-origin"
       });

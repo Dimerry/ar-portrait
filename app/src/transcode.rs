@@ -700,7 +700,7 @@ pub async fn thumbnail(st: &AppState, name: &str, width: u32) -> anyhow::Result<
 /// 启动恢复：进程被杀时 `running` 作业与 `processing` 记录会永久卡住，这里统一回收。
 /// - jobs.running -> queued（重新领取）
 /// - items.processing 但队列里没有对应作业 -> ready（视频回退原始文件）
-/// - print_jobs.submitted（lp 未返回就崩溃）-> queued
+/// - print_jobs.submitted（lp 未返回就崩溃）-> failed（无法确认是否已出纸，禁止自动重打）
 pub async fn recover_stuck(pool: &SqlitePool) -> anyhow::Result<()> {
     let jobs = sqlx::query(
         "UPDATE jobs SET status='queued', started_at=NULL, progress=0 WHERE status='running'",
@@ -719,7 +719,7 @@ pub async fn recover_stuck(pool: &SqlitePool) -> anyhow::Result<()> {
     .await?
     .rows_affected();
     let prints = sqlx::query(
-        "UPDATE print_jobs SET status='queued', updated_at=?1, error='服务重启，重新排队' WHERE status='submitted'",
+        "UPDATE print_jobs SET status='failed', updated_at=?1, error='服务重启，提交结果未知；请检查打印机后手动重试' WHERE status='submitted'",
     )
     .bind(now())
     .execute(pool)

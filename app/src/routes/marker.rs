@@ -1,31 +1,16 @@
-//! 目标图（marker）：单页打印版式生成
+//! 打印版式：照片单片、拼版、证件照
 //!
-//! 部分喷墨打印机无边距能力受限（后端固定 3mm 白边），因此目标图不做满版，
-//! 统一留白居中 + 四角定位角标，保证打印出来可用于识别/对位。
+//! 部分喷墨打印机无边距能力受限（后端固定 3mm 白边），因此照片版式统一留白居中，
+//! 可选四角定位角标与自定义边框文字。
 //!
 //! 版式由 ffmpeg 生成（运行时镜像内已有 ffmpeg），结果缓存到 `data/derived/`。
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use axum::extract::{Path, Query, State};
-use axum::http::header;
-use axum::response::{Html, IntoResponse, Response};
-use serde::Deserialize;
-use sqlx::Row;
 use tokio::sync::Semaphore;
 
-use crate::auth::AuthUser;
-use crate::error::{ApiError, ApiResult};
 use crate::AppState;
-
-#[derive(Debug, Deserialize)]
-pub struct MarkerQuery {
-    /// a4 / a6(4x6) / 5x7 / a5
-    pub paper: Option<String>,
-    /// 输出 dpi，缺省 300
-    pub dpi: Option<u32>,
-}
 
 /// 纸张物理尺寸（英寸）
 fn paper_inches(paper: &str) -> (&'static str, f32, f32) {
@@ -46,7 +31,7 @@ pub fn clean_paper(p: Option<&str>) -> String {
     }
 }
 
-/// 目标图像素尺寸（宽, 高）
+/// 纸张像素尺寸（宽, 高）
 pub fn marker_size(paper: &str, dpi: u32) -> (u32, u32) {
     let (_, w, h) = paper_inches(paper);
     let dpi = dpi.clamp(150, 600);
@@ -56,7 +41,7 @@ pub fn marker_size(paper: &str, dpi: u32) -> (u32, u32) {
     )
 }
 
-/// 目标图/拼版渲染的全局并发闸门：600dpi A4 单张解码+缩放内存可达数百 MB，
+/// 拼版/证件照/边框渲染的全局并发闸门：600dpi A4 单张解码+缩放内存可达数百 MB，
 /// 多人同时触发会把容器（10 GB）打爆，统一限 2 路。
 pub fn render_sem() -> &'static Semaphore {
     static SEM: OnceLock<Semaphore> = OnceLock::new();
@@ -65,95 +50,6 @@ pub fn render_sem() -> &'static Semaphore {
 
 pub fn derived_dir(st: &AppState) -> PathBuf {
     st.cfg.data_dir.join("derived")
-}
-
-/// 目标图版式版本：版式/边距/文字规则变化时递增，旧缓存自动失效。
-const MARKER_LAYOUT_VERSION: &str = "v2";
-
-/// 生成（或复用）单页目标图，返回本地路径
-pub async fn ensure_marker(
-    st: &AppState,
-    item_id: &str,
-    image_name: &str,
-    paper: &str,
-    dpi: u32,
-) -> anyhow::Result<PathBuf> {
-    let dir = derived_dir(st);
-    std::fs::create_dir_all(&dir)?;
-    let (w, h) = marker_size(paper, dpi);
-    let out = dir.join(format!(
-        "marker-{}-{}-{}-{}-{}.png",
-        item_id, paper, dpi, h, MARKER_LAYOUT_VERSION
-    ));
-    if out.exists() && std::fs::metadata(&out)?.len() > 1024 {
-        return Ok(out);
-    }
-
-    let _permit = render_sem()
-        .acquire()
-        .await
-        .map_err(|_| anyhow::anyhow!("渲染队列已关闭"))?;
-    // 拿到闸门后复检：并发请求里可能已有别的请求生成完毕
-    if out.exists() && std::fs::metadata(&out)?.len() > 1024 {
-        return Ok(out);
-    }
-
-    let src = st.cfg.media_dir().join(image_name);
-    if !src.exists() {
-        anyhow::bail!("原图不存在：{}", image_name);
-    }
-
-    // 四周留 4% 白边 + 居中，白底 pad；-1 保证一次性出图
-    let inner_w = ((w as f32) * 0.92).round() as u32;
-    let inner_h = ((h as f32) * 0.92).round() as u32;
-    let vf = format!(
-        "scale={iw}:{ih}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=white",
-        iw = inner_w,
-        ih = inner_h,
-        w = w,
-        h = h
-    );
-
-    // 固定 ".part.png" 在并发/上次失败残留时会互踩；每次用独立临时名，
-    // 成功才 rename，失败/超时清理。
-    let tmp = out.with_file_name(format!(
-        ".{}.{}.part.png",
-        out.file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        uuid::Uuid::new_v4()
-    ));
-    let mut cmd = tokio::process::Command::new("ffmpeg");
-    cmd.args(["-y", "-loglevel", "error", "-i"])
-        .arg(&src)
-        .args(["-vf", &vf, "-frames:v", "1"])
-        .arg(&tmp)
-        .kill_on_drop(true);
-    let out_res =
-        match tokio::time::timeout(std::time::Duration::from_secs(180), cmd.output()).await {
-            Ok(Ok(o)) => o,
-            Ok(Err(e)) => {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(anyhow::anyhow!("目标图生成失败：{e}"));
-            }
-            Err(_) => {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(anyhow::anyhow!("目标图渲染超时（180s）"));
-            }
-        };
-    if !out_res.status.success() {
-        let err = String::from_utf8_lossy(&out_res.stderr)
-            .chars()
-            .take(300)
-            .collect::<String>();
-        let _ = std::fs::remove_file(&tmp);
-        anyhow::bail!("目标图生成失败：{err}");
-    }
-    if let Err(e) = std::fs::rename(&tmp, &out) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(anyhow::anyhow!("保存目标图失败：{e}"));
-    }
-    Ok(out)
 }
 
 /// 拼版格数 → (列, 行)
@@ -171,7 +67,7 @@ pub fn sheet_grid(count: usize) -> (usize, usize) {
 /// 拼版照片之间的留白（毫米）。四周页边距由任务参数 margin_mm 控制。
 const PRINT_GAP_MM: f32 = 3.0;
 
-/// 自定义边框（目标图样式）：底部文字条 + 四周安全边距。
+/// 自定义边框（照片样式）：底部文字条 + 四周安全边距。
 #[derive(Clone, Debug)]
 pub struct BorderSpec {
     pub text: String,
@@ -200,70 +96,71 @@ pub fn custom_photo_rect(w: u32, h: u32, dpi: u32, spec: &BorderSpec) -> (u32, u
 pub(crate) struct BorderFontSpec {
     pub id: &'static str,
     pub label: &'static str,
-    pub path: &'static str,
+    pub file: &'static str,
 }
 
 pub(crate) const BORDER_FONTS: &[BorderFontSpec] = &[
     BorderFontSpec {
         id: "genyo",
         label: "源云明体",
-        path: "/app/fonts/genyo.otf",
+        file: "genyo.otf",
     },
     BorderFontSpec {
         id: "genryu",
         label: "源流明体",
-        path: "/app/fonts/genryu.otf",
+        file: "genryu.otf",
     },
     BorderFontSpec {
         id: "genwan",
         label: "源云圆体",
-        path: "/app/fonts/genwan.otf",
+        file: "genwan.otf",
     },
     BorderFontSpec {
         id: "genseki",
         label: "源石黑体",
-        path: "/app/fonts/genseki.otf",
+        file: "genseki.otf",
     },
     BorderFontSpec {
         id: "gensen",
         label: "源流圆体",
-        path: "/app/fonts/gensen.otf",
+        file: "gensen.otf",
     },
     BorderFontSpec {
         id: "nowar",
         label: "有爱圆体",
-        path: "/app/fonts/nowar.otf",
+        file: "nowar.otf",
     },
     BorderFontSpec {
         id: "source-han-serif",
         label: "思源宋体",
-        path: "/app/fonts/NotoSerifCJK-Regular.ttc",
+        file: "NotoSerifCJK-Regular.ttc",
     },
     BorderFontSpec {
         id: "unifont",
         label: "Unifont",
-        path: "/app/fonts/unifont.otf",
+        file: "unifont.otf",
     },
     BorderFontSpec {
         id: "eshanbei",
         label: "峨山碑体",
-        path: "/app/fonts/eshanbei.ttf",
+        file: "eshanbei.ttf",
     },
 ];
 
-fn border_font_path(font: &str) -> &'static str {
-    BORDER_FONTS
+fn border_font_path(st: &AppState, font: &str) -> PathBuf {
+    let file = BORDER_FONTS
         .iter()
         .find(|spec| spec.id == font)
-        .map(|spec| spec.path)
-        .unwrap_or("/app/fonts/genyo.otf")
+        .map(|spec| spec.file)
+        .unwrap_or("genyo.otf");
+    st.cfg.font_dir.join(file)
 }
 
-/// 当前镜像里真实存在的字体；文件缺失的不返回给客户端。
-pub(crate) fn available_border_fonts() -> Vec<&'static BorderFontSpec> {
+/// 当前字体目录里真实存在的字体；文件缺失的不返回给客户端。
+pub(crate) fn available_border_fonts(st: &AppState) -> Vec<&'static BorderFontSpec> {
     BORDER_FONTS
         .iter()
-        .filter(|spec| std::path::Path::new(spec.path).is_file())
+        .filter(|spec| st.cfg.font_dir.join(spec.file).is_file())
         .collect()
 }
 
@@ -679,7 +576,7 @@ pub async fn ensure_photo(
         let bottom_px = mm_to_px(border_bottom_mm(spec.size_pt), dpi).min(h / 3);
         filter.push_str(&format!(
             ";[canvas]drawtext=fontfile={font}:textfile={text}:fontcolor=black:fontsize={size}:x=(w-text_w)/2:y=h-{bottom}+({bottom}-text_h)/2-h*1/100[out]",
-            font = border_font_path(&spec.font),
+            font = border_font_path(st, &spec.font).display(),
             text = text_path.display(),
             size = size_px,
             bottom = bottom_px
@@ -795,7 +692,7 @@ pub async fn ensure_border_overlay(
     let bottom = mm_to_px(border_bottom_mm(size_pt), dpi).min(height / 3);
     let vf = format!(
         "drawtext=fontfile={font}:textfile={text}:fontcolor=black:fontsize={size}:x=(w-text_w)/2:y=h-{bottom}+({bottom}-text_h)/2-h*1/100",
-        font = border_font_path(font),
+        font = border_font_path(st, font).display(),
         text = text_path.display(),
         size = size_px,
         bottom = bottom
@@ -1220,118 +1117,6 @@ pub async fn ensure_idphoto(
     }
     std::fs::rename(&tmp, &out)?;
     Ok(out)
-}
-
-/// 权限：本人 / 管理员 / 家庭成员（owner、editor、viewer 均可查看）
-pub async fn load_item(
-    st: &AppState,
-    user: &AuthUser,
-    item_id: &str,
-) -> ApiResult<sqlx::sqlite::SqliteRow> {
-    let row = sqlx::query(
-        "SELECT id, owner_id, title, image_name, family_id FROM items WHERE id = ? AND deleted_at IS NULL",
-    )
-    .bind(item_id)
-    .fetch_optional(&st.pool)
-    .await?
-    .ok_or_else(|| ApiError::NotFound("记录不存在".into()))?;
-
-    let owner: String = row.get("owner_id");
-    let mut allowed = owner == user.id || user.is_admin();
-    if !allowed {
-        if let Some(fid) = row.get::<Option<String>, _>("family_id") {
-            let hit: Option<i64> = sqlx::query_scalar(
-                "SELECT 1 FROM family_members WHERE family_id = ? AND user_id = ?",
-            )
-            .bind(fid)
-            .bind(&user.id)
-            .fetch_optional(&st.pool)
-            .await?;
-            allowed = hit.is_some();
-        }
-    }
-    if !allowed {
-        return Err(ApiError::Forbidden);
-    }
-    Ok(row)
-}
-
-/// GET /api/v1/items/{id}/marker.png?paper=a4&dpi=300
-pub async fn image(
-    State(st): State<AppState>,
-    user: AuthUser,
-    Path(item_id): Path<String>,
-    Query(q): Query<MarkerQuery>,
-) -> ApiResult<Response> {
-    let row = load_item(&st, &user, &item_id).await?;
-    let image_name: String = row.get("image_name");
-    let paper = clean_paper(q.paper.as_deref());
-    let dpi = q.dpi.unwrap_or(300).clamp(150, 600);
-
-    let path = ensure_marker(&st, &item_id, &image_name, &paper, dpi)
-        .await
-        .map_err(|e| ApiError::Internal(anyhow::anyhow!("目标图生成失败：{e}")))?;
-    // 600dpi 的 PNG 可达数十 MB，整体读进内存会在并发下吃爆容器，改为流式输出
-    crate::routes::media::file_response(&path, &Default::default(), "private, max-age=86400").await
-}
-
-/// GET /share-marker/{token}/marker.png?paper=a4 —— 分享页直接取目标图（凭分享 token，无需登录）
-pub async fn public_image(
-    State(st): State<AppState>,
-    Path(token): Path<String>,
-    headers: axum::http::HeaderMap,
-    Query(q): Query<MarkerQuery>,
-) -> ApiResult<Response> {
-    let item_id = crate::routes::share::resolve_granted_item(&st, &headers, &token).await?;
-    let image_name: Option<String> =
-        sqlx::query_scalar("SELECT image_name FROM items WHERE id = ?1 AND deleted_at IS NULL")
-            .bind(&item_id)
-            .fetch_optional(&st.pool)
-            .await?;
-    let Some(image_name) = image_name else {
-        return Err(ApiError::NotFound("内容已被删除".into()));
-    };
-
-    let paper = clean_paper(q.paper.as_deref());
-    let dpi = q.dpi.unwrap_or(300).clamp(150, 600);
-    let path = ensure_marker(&st, &item_id, &image_name, &paper, dpi)
-        .await
-        .map_err(|e| ApiError::Internal(anyhow::anyhow!("目标图生成失败：{e}")))?;
-    crate::routes::media::file_response(&path, &Default::default(), "private, max-age=3600").await
-}
-
-/// GET /marker/{id} —— 单页打印版式（浏览器直接打印 / 一键入队打印）
-pub async fn page() -> Response {
-    // 页面内联了返回逻辑，升级后必须回源校验，避免旧 HTML 仍把「返回」指向播放页。
-    (
-        [(header::CACHE_CONTROL, "no-cache")],
-        Html(include_str!("../../static/marker.html")),
-    )
-        .into_response()
-}
-
-/// 供前端查询版式信息（纸张、目标尺寸、打印机状态）
-#[derive(Debug, Deserialize)]
-pub struct InfoQuery {
-    pub paper: Option<String>,
-}
-
-pub async fn info(
-    State(st): State<AppState>,
-    _user: AuthUser,
-    Query(q): Query<InfoQuery>,
-) -> ApiResult<axum::Json<serde_json::Value>> {
-    let paper = clean_paper(q.paper.as_deref());
-    let (w, h) = marker_size(&paper, 300);
-    Ok(axum::Json(serde_json::json!({
-        "paper": paper,
-        "dpi": 300,
-        "widthPx": w,
-        "heightPx": h,
-        "printerConfigured": crate::routes::printers::available(&st).await,
-        "printBackend": st.cfg.print_backend,
-        "bleedMm": 3,
-    })))
 }
 
 #[cfg(test)]

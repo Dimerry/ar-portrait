@@ -49,6 +49,7 @@ else
     <link rel="stylesheet" href="${PUBLIC_URL}style.css" />
     <link rel="modulepreload" href="${PUBLIC_URL}ar-portrait-web.js" />
     <script src="${PUBLIC_URL}scan-tracear.js"></script>
+    <script src="${PUBLIC_URL}theme.js"></script>
   </head>
   <body>
     <script type="module">
@@ -62,6 +63,8 @@ fi
 
 # Web 扫描跟踪：TraceAR（Rust/WASM），扫描覆盖视频用 homography 直接贴。
 cp "$WEB/scan-tracear.js" "$OUT/scan-tracear.js"
+# 主题引导脚本：trunk 与兜底产物共用，避免兜底路径丢主题切换。
+cp "$WEB/theme.js" "$OUT/theme.js"
 
 # Web 端扫图引擎：TraceAR（Rust/WASM）。
 # 产物不进 git 的 dist，构建时复制；扫描页通过 /next/tracear/* 加载。

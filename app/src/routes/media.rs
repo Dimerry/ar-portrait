@@ -519,6 +519,23 @@ pub(crate) async fn file_response(
         .map_err(|_| ApiError::NotFound("文件不存在".into()))?;
     let total = meta.len();
     let mime = mime_of(path);
+    let has_range = headers.get(RANGE).is_some();
+
+    // 空文件没有可满足的字节区间：无 Range 返回 200 空体，带 Range 返回 416；
+    // 不能落进下面的通用分支拼出 `206 bytes 0-0/0`。
+    if total == 0 {
+        let mut resp = Response::new(Body::empty());
+        let h = resp.headers_mut();
+        h.insert(CONTENT_TYPE, HeaderValue::from_static(mime));
+        h.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        h.insert(CACHE_CONTROL, HeaderValue::from_static(cache));
+        h.insert(CONTENT_LENGTH, HeaderValue::from_static("0"));
+        if has_range {
+            h.insert(CONTENT_RANGE, HeaderValue::from_static("bytes */0"));
+            *resp.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
+        }
+        return Ok(resp.into_response());
+    }
 
     let (start, end) = match headers.get(RANGE).and_then(|v| v.to_str().ok()) {
         Some(raw) => {

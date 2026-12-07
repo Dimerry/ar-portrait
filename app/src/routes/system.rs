@@ -1,6 +1,6 @@
 //! 运维接口：存储用量、衍生缓存清理
 //!
-//! 容器磁盘上限 10 GB，`data/derived/` 里的目标图 / 拼版 PNG 属于可再生缓存，
+//! 容器磁盘上限 10 GB，`data/derived/` 里的拼版 / 边框 PNG 属于可再生缓存（历史 marker 缓存也会被清），
 //! 长时间运行会累积（A4 300dpi 单张约 1~3 MB），因此提供：
 //! - `GET  /api/v1/system/storage` 查看 media / derived / 数据库体积
 //! - `POST /api/v1/system/cleanup` 清理过期衍生缓存（管理员）
@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use tokio_util::io::ReaderStream;
 
 use crate::auth::{self, AuthUser};
-use crate::error::{ApiError, ApiResult};
+use crate::error::{now, ApiError, ApiResult};
 use crate::AppState;
 
 /// 递归统计目录体积（字节, 文件数）；目录不存在返回 (0,0)
@@ -179,21 +179,64 @@ pub fn spawn_janitor(st: AppState) {
             ticker.tick().await;
             let days = cleanup_keep_days(&st).await.min(90);
             if days == 0 {
-                tracing::debug!("cleanup_keep_days=0，跳过自动清理");
-                continue;
-            }
-            let dir = derived_path(&st);
-            let max_age = Duration::from_secs(days * 86_400);
-            let res = tokio::task::spawn_blocking(move || purge_older_than(&dir, max_age)).await;
-            match res {
-                Ok((removed, freed)) if removed > 0 => {
-                    tracing::info!(days, removed, freed, "衍生缓存自动清理");
+                // 只关闭衍生缓存清理；会话/作业/审计/tmp 回收仍必须执行。
+                tracing::debug!("cleanup_keep_days=0，跳过衍生缓存自动清理");
+            } else {
+                let dir = derived_path(&st);
+                let max_age = Duration::from_secs(days * 86_400);
+                let res = tokio::task::spawn_blocking(move || purge_older_than(&dir, max_age)).await;
+                match res {
+                    Ok((removed, freed)) if removed > 0 => {
+                        tracing::info!(days, removed, freed, "衍生缓存自动清理");
+                    }
+                    Err(e) => tracing::warn!(error = %e, "衍生缓存清理任务失败"),
+                    _ => {}
                 }
-                Err(e) => tracing::warn!(error = %e, "衍生缓存清理任务失败"),
-                _ => {}
             }
+
+            // 过期会话：不必等本人下一次访问才删。
+            let expired = sqlx::query("DELETE FROM sessions WHERE expires_at <= ?")
+                .bind(now())
+                .execute(&st.pool)
+                .await
+                .map(|r| r.rows_affected())
+                .unwrap_or(0);
+            // 完成态作业保留 30 天；审计保留 180 天。失败/取消的作业同样进入回收。
+            let job_cutoff = utc_days_ago(30);
+            let jobs = sqlx::query(
+                "DELETE FROM jobs WHERE status IN ('done','failed','canceled') \
+                 AND COALESCE(finished_at, created_at) < ?",
+            )
+            .bind(&job_cutoff)
+            .execute(&st.pool)
+            .await
+            .map(|r| r.rows_affected())
+            .unwrap_or(0);
+            let audit_cutoff = utc_days_ago(180);
+            let audits = sqlx::query("DELETE FROM audit_log WHERE at < ?")
+                .bind(&audit_cutoff)
+                .execute(&st.pool)
+                .await
+                .map(|r| r.rows_affected())
+                .unwrap_or(0);
+            if expired + jobs + audits > 0 {
+                tracing::info!(expired, jobs, audits, "会话/作业/审计过期回收");
+            }
+
+            // 崩溃残留的上传分片、motion/tc/thumb 临时文件：超过 2 天即清。
+            let tmp = st.cfg.tmp_dir();
+            let _ = tokio::task::spawn_blocking(move || {
+                purge_older_than(&tmp, Duration::from_secs(2 * 86_400))
+            })
+            .await;
         }
     });
+}
+
+/// 以 UTC RFC3339 返回 N 天前，供 SQL 文本时间列比较。
+fn utc_days_ago(days: i64) -> String {
+    (chrono::Utc::now() - chrono::Duration::days(days))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 /// 衍生缓存保留天数：0 = 关闭自动清理，1..=90 生效，缺省 7
@@ -220,7 +263,12 @@ pub async fn overview(State(st): State<AppState>, user: AuthUser) -> ApiResult<J
     let items = count("SELECT COUNT(*) FROM items").await;
     let families = count("SELECT COUNT(*) FROM families").await;
     let shares = count("SELECT COUNT(*) FROM share_links").await;
-    let sessions = count("SELECT COUNT(*) FROM sessions").await;
+    // 概览只统计仍未过期的会话，避免过期记录长期虚增。
+    let sessions = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM sessions WHERE expires_at > ?")
+        .bind(now())
+        .fetch_one(&st.pool)
+        .await
+        .unwrap_or(0);
 
     let db = tokio::fs::metadata(db_path(&st)).await.map(|m| m.len()).unwrap_or(0);
     let uptime = st.started.elapsed().as_secs();
@@ -558,6 +606,9 @@ pub async fn upload_tls(
     })))
 }
 
+/// 自动备份保留份数；超过后按修改时间删除最旧的。
+const BACKUP_KEEP: usize = 10;
+
 /// POST /api/v1/system/backup —— 复制数据库到 backups/，返回备份文件名（仅管理员）
 pub async fn backup(
     State(st): State<AppState>,
@@ -580,6 +631,23 @@ pub async fn backup(
         .await
         .map_err(|e| ApiError::Internal(anyhow::anyhow!("备份失败：{e}")))?;
     let bytes = tokio::fs::metadata(&dst).await.map(|m| m.len()).unwrap_or(0);
+    // 备份保留最近 10 份，避免容器磁盘被旧快照填满。
+    let mut old = Vec::new();
+    if let Ok(mut rd) = tokio::fs::read_dir(&dir).await {
+        while let Ok(Some(e)) = rd.next_entry().await {
+            let n = e.file_name().to_string_lossy().to_string();
+            if !n.ends_with(".db") {
+                continue;
+            }
+            if let Ok(md) = e.metadata().await {
+                old.push((md.modified().unwrap_or(SystemTime::UNIX_EPOCH), e.path()));
+            }
+        }
+    }
+    old.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
+    for (_, path) in old.into_iter().skip(BACKUP_KEEP) {
+        let _ = tokio::fs::remove_file(&path).await;
+    }
     tracing::info!(%name, bytes, by = %user.username, "数据库备份");
     Ok(Json(json!({ "ok": true, "name": name, "bytes": bytes })))
 }

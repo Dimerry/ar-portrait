@@ -124,7 +124,10 @@ pub async fn create(
     }
 
     let id = uuid::Uuid::new_v4().to_string();
-    let hash = auth::hash_password(&body.password)?;
+    let password = body.password.clone();
+    let hash = tokio::task::spawn_blocking(move || auth::hash_password(&password))
+        .await
+        .map_err(|e| ApiError::Internal(e.into()))??;
     let display = body
         .display_name
         .map(|s| s.trim().to_string())
@@ -228,7 +231,12 @@ pub async fn patch(
         if password.chars().count() < 8 {
             return Err(ApiError::BadRequest("密码至少 8 位".into()));
         }
-        Some(auth::hash_password(password)?)
+        let password = password.clone();
+        Some(
+            tokio::task::spawn_blocking(move || auth::hash_password(&password))
+                .await
+                .map_err(|e| ApiError::Internal(e.into()))??,
+        )
     } else {
         None
     };
