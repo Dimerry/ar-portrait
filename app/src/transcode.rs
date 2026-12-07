@@ -233,7 +233,14 @@ async fn transcode_item(
         .await
         .unwrap_or_default();
     let video_probe = probe_media(&src).await.unwrap_or_default();
-    let mut vf = "scale=trunc(iw/2)*2:trunc(ih/2)*2".to_string();
+    let hdr = video_probe.hdr;
+    let mut vf = if hdr {
+        // BT.2020/HLG -> BT.709 SDR；npl=100 对应 100 nit 参考白。
+        "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p,scale=trunc(iw/2)*2:trunc(ih/2)*2"
+            .to_string()
+    } else {
+        "scale=trunc(iw/2)*2:trunc(ih/2)*2".to_string()
+    };
     if let (Some(iw), Some(ih), Some(vw), Some(vh)) = (
         image_probe.width,
         image_probe.height,
@@ -257,7 +264,7 @@ async fn transcode_item(
         }
     }
 
-    let args: Vec<String> = vec![
+    let mut args: Vec<String> = vec![
         "-hide_banner".into(),
         "-loglevel".into(),
         "error".into(),
@@ -286,8 +293,16 @@ async fn transcode_item(
         "128k".into(),
         "-movflags".into(),
         "+faststart".into(),
-        tmp.to_string_lossy().into_owned(),
     ];
+    if hdr {
+        // tone mapping 后显式标 SDR，避免容器残留 BT.2020/HLG 标签。
+        args.extend([
+            "-color_primaries".into(), "bt709".into(),
+            "-color_trc".into(), "bt709".into(),
+            "-colorspace".into(), "bt709".into(),
+        ]);
+    }
+    args.push(tmp.to_string_lossy().into_owned());
 
     let out_str = match run_ffmpeg(&args).await {
         Ok(s) => s,
@@ -401,11 +416,14 @@ pub struct Probe {
     /// 视频容器的显示旋转（90/180/270）。ffmpeg 默认会据此自动转正，
     /// 此时不能再叠加手写 transpose，否则会转两次。
     pub rotation: Option<i64>,
+    /// HDR/HLG/BT.2020：转码时要做 HDR→SDR tone mapping，否则部分浏览器/手机会
+    /// 走 HDR 解码路径，首次播放卡顿且颜色发灰。
+    pub hdr: bool,
 }
 
 impl Probe {
     fn debug(&self) -> Value {
-        json!({ "width": self.width, "height": self.height, "durationMs": self.duration_ms, "orientation": self.orientation, "rotation": self.rotation })
+        json!({ "width": self.width, "height": self.height, "durationMs": self.duration_ms, "orientation": self.orientation, "rotation": self.rotation, "hdr": self.hdr })
     }
 }
 
@@ -513,7 +531,7 @@ pub async fn probe_media(path: &Path) -> anyhow::Result<Probe> {
         "-select_streams",
         "v:0",
         "-show_entries",
-        "stream=width,height,duration:stream_tags=rotate:stream_side_data=rotation",
+        "stream=width,height,duration,color_space,color_transfer,color_primaries:stream_tags=rotate:stream_side_data=rotation",
         "-show_entries",
         "format=duration",
         "-of",
@@ -561,6 +579,19 @@ pub async fn probe_media(path: &Path) -> anyhow::Result<Probe> {
             }
         }
     }
+    let transfer = stream
+        .and_then(|s| s.get("color_transfer"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    let primaries = stream
+        .and_then(|s| s.get("color_primaries"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    let hdr = primaries.eq_ignore_ascii_case("bt2020")
+        || matches!(
+            transfer.to_ascii_lowercase().as_str(),
+            "arib-std-b67" | "smpte2084" | "smpte428"
+        );
     let dur = stream
         .and_then(|s| s.get("duration"))
         .and_then(|x| x.as_str())
@@ -577,6 +608,7 @@ pub async fn probe_media(path: &Path) -> anyhow::Result<Probe> {
         duration_ms: dur.map(|d| (d * 1000.0).round() as i64),
         orientation,
         rotation,
+        hdr,
     })
 }
 
@@ -630,7 +662,7 @@ pub async fn thumbnail(st: &AppState, name: &str, width: u32) -> anyhow::Result<
         .cfg
         .tmp_dir()
         .join(format!("thumb-{}.jpg", uuid::Uuid::new_v4()));
-    let args: Vec<String> = vec![
+    let mut args: Vec<String> = vec![
         "-hide_banner".into(),
         "-loglevel".into(),
         "error".into(),
