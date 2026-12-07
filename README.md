@@ -24,7 +24,6 @@
 | 作品 | 记录增删改查、分页检索、状态筛选、软删除与回收站恢复、容量统计 |
 | 媒体 | 流式上传（不整包进内存）、magic bytes 校验真实类型、HTTP Range 断点读取；**HEIC 入库即转 JPEG**（libheif `heif-convert`）；**动态照片自动拆成照片+视频**（抽出内嵌 MP4，见 `docs/20`）；视频转 H.264（ffmpeg）；上传文件按 `uploads` 表记录归属，建条目/补挂视频只能引用本人上传的文件（旧数据按作品 owner 回填） |
 | 打印 | 4×6 单片打印、2～9 张拼版；按打印机记录自动建 CUPS 队列（内置 cupsd 或外部 CUPS）；连接时读取 IPP 型号/状态；按 IPP/Socket 走网络，USB 打印机需先在网络侧转成 IPP/Socket；失败重试、打印记录留档 |
-| 打印版式 | 目标图版式生成（含标题与识别图），支持单片与拼版两种出图 |
 | 家庭 | 家庭组共享作品，按成员权限隔离 |
 | 分享 | 生成带时效的分享链接与二维码，对外地址由 `AR_PUBLIC_URL` 决定 |
 | 目标识别 | 浏览器 TraceAR 图像跟踪 / Android 客户端 TraceAR native；不依赖外部模型 |
@@ -44,7 +43,7 @@
                  │      ├─ items  作品与回收站         ┌─ SQLite (WAL, ar-portrait.db) │
                  │      ├─ media  流式上传 / Range 读   │                              │
                  │      ├─ print  队列 / 拼版 / CUPS    └─ media 目录（原图、衍生图、视频）│
-                 │      └─ static Leptos CSR 产物 + 目标图 / 分享页                          │
+                 │      └─ static Leptos CSR 产物 + 分享页                                  │
                  └──────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -66,7 +65,7 @@
 │   │   ├── transcode.rs 转码与任务回收
 │   │   └── routes/      各业务路由（items/media/print/printers/families/share/ai/system/app/web/health）
 │   ├── migrations/      SQLx 迁移脚本（按序执行，启动时自动跑）
-│   ├── static/          目标图页、分享页、前端 dist（构建生成，不入库）
+│   ├── static/          分享页、前端 dist（构建生成，不入库）
 │   ├── Dockerfile
 │   └── docker-compose.yml
 ├── web/                 Leptos 前端源码（CSR）
@@ -153,6 +152,9 @@ cd app && AR_DATA_DIR=./data cargo run
 | `AR_PRINT_MEDIA_DEFAULT` | `4x6` | 默认相纸规格（Web「打印与保留」里也可改，保存后优先） |
 | `AR_PRINT_PPD_MODEL` | 空 | 建 CUPS 队列时的 PPD/驱动型号（`lpadmin -m`）；空则 IPP 自动用 `everywhere`，raw 队列用 `raw` |
 | `AR_PRINT_TIMEOUT_MIN` | `15` | 「打印中」超过多少分钟仍未完成就取消 CUPS 作业并标失败 |
+| `AR_SCAN_CONCURRENCY` | `64` | 局域网打印机扫描并发数；调低更稳、调高更快 |
+| `AR_SCAN_TIMEOUT_MS` | `700` | 单个 IP:端口探测超时（毫秒） |
+| `AR_FONT_DIR` | `/app/fonts` | 边框字体目录；本地运行可指向仓库内字体目录 |
 | `CUPS_SERVER` | 空 | 填 `host:631` 使用外部 CUPS；留空则用容器内 cupsd |
 | `AR_DB_POOL` | `24` | SQLite 连接池上限；连接会占内存 |
 | `AR_DB_CACHE_MB` | `64` | SQLite 每连接页缓存（计入进程 RSS）；默认已按小内存收紧 |
@@ -309,6 +311,15 @@ Android 客户端默认从 GitHub Releases 更新。自建迭代时：把 APK �
 | 非法 `?subnet=` 静默回退全量扫描 | 填错网段时仍扫最多 6 个 /24、无任何提示 | `0.2.18-exp15` / `6d2aae9` |
 | 首次启动用 `trim()` 判断管理员口令长度却存原串；legacy DB 先搬主库再搬 WAL/SHM | 带首尾空白的口令入库与输入不一致；迁移中途崩溃可能遗留旧 WAL | `0.2.18-exp15` / `6d2aae9` |
 | `marker.html` 打印提示仍只让确认 `AR_PRINTER_HOST`；前端未构建页仍教旧 trunk 流程 | 用户找不到 Web 打印机管理入口；按提示构建的产物路径不对 | `0.2.18-exp15` / `6d2aae9` |
+| 目标图打印页/PNG/`variant=marker`/`target_name` 仍存在 | 主线仍能打开 `/marker/{id}`、生成/打印目标图 | `0.2.18-exp16` / `ed9fa0a`（整链移除，含迁移 0023） |
+| `taken_at` 混合时区按文本排序、更新接口不校验 | 跨时区作品错序，更新可写任意字符串 | `0.2.18-exp16` / `ed9fa0a`（统一 UTC + `datetime()` 排序） |
+| 过期会话/作业/审计/tmp 无回收；概览把过期会话算活动；备份无保留 | 数据长期增长，备份堆满磁盘 | `0.2.18-exp16` / `ed9fa0a`（janitor 回收 + 备份留 10 份） |
+| 分享 meta GET 每次 +1，刷新/预取消耗次数 | 分享链接很快耗尽 `max_uses` | `0.2.18-exp16` / `ed9fa0a`（grant cookie 去重、预取不计数） |
+| 字体目录硬编码、前端硬编码字体列表 | 自定义镜像/本地运行选到缺失字体才 400 | `0.2.18-exp16` / `ed9fa0a`（`AR_FONT_DIR` + `/border-fonts`） |
+| marker 缓存 v1、空文件返回 206 bytes 0-0/0、重启自动重排 submitted 打印 | EXIF 修复前旧 marker 复用；空文件语义非法；可能重复出纸 | `0.2.18-exp16` / `ed9fa0a`（v2、200/416、失败待人工确认） |
+| 登录时间侧信道、users 里同步跑 Argon2、取消默认打印机被立刻设回 | 可探测账号是否存在；阻塞 worker；取消默认无效 | `0.2.18-exp16` / `ed9fa0a` |
+| toast 闭包泄漏；兜底构建丢主题；暗色排序弹层白底；窄屏四控件一行；扫描控制层默认可见 | 长时间使用内存涨、主题失效、暗色刺眼、滑块难操作、与 README 不符 | `0.2.18-exp16` / `ed9fa0a` |
+| compose 未透传多数调优参数 | README 小内存调优表在模板里配不上 | `0.2.18-exp16` / `ed9fa0a` |
 
 ### 想先试最新功能与修复？可以基于实验分支自行构建
 
