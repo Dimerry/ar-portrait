@@ -44,6 +44,10 @@ pub struct ListQuery {
     pub family_id: Option<String>,
     /// 管理员专用：`members` 查看其他成员的作品；默认只列自己的作品。
     pub scope: Option<String>,
+    /// `taken`（默认）按拍摄时间，`added` 按入库时间
+    pub sort: Option<String>,
+    /// `desc`（默认新→旧）或 `asc`
+    pub order: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -137,8 +141,16 @@ pub async fn list(
         .fetch_one(&st.pool)
         .await?;
 
+    let sort_col = match q.sort.as_deref() {
+        Some("added") => "created_at",
+        _ => "COALESCE(taken_at, created_at)",
+    };
+    let order = match q.order.as_deref() {
+        Some("asc") => "ASC",
+        _ => "DESC",
+    };
     let list_sql = format!(
-        "SELECT {COLS} FROM items{where_sql} ORDER BY COALESCE(taken_at, created_at) DESC LIMIT ? OFFSET ?"
+        "SELECT {COLS} FROM items{where_sql} ORDER BY {sort_col} {order}, created_at DESC LIMIT ? OFFSET ?"
     );
     let items = bind_filters!(
         sqlx::query_as::<_, Item>(&list_sql),

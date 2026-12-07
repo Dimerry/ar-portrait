@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use axum::extract::{Path as AxPath, State};
+use axum::extract::{Path as AxPath, Query, State};
 use axum::response::Response;
 use axum::Json;
 use serde_json::{json, Value};
@@ -17,6 +17,7 @@ use crate::AppState;
 
 /// Web 扫描编译目标图的长边（与 web/scan-tracear.js 的 compileImage(..., 512) 保持一致）。
 const TRACEAR_MAX_SIDE: u32 = 512;
+const TRACEAR_MARKER_MAX: u32 = 1024;
 /// marker 编译参数版本：长边/编译器配置变化时递增，旧缓存自动失效。
 const TRACEAR_MARKER_VERSION: &str = "v1";
 /// 单次下发给 Web 扫描的目标上限。
@@ -87,13 +88,21 @@ pub async fn targets(State(st): State<AppState>, user: AuthUser) -> ApiResult<Js
 
 /// GET /api/v1/scan/marker/{item_id} —— 返回该目标的预编译 TraceAR marker。
 /// 校验登录与可见性（与 targets 列表同规则），按需编译并缓存。
+#[derive(serde::Deserialize)]
+pub struct MarkerQuery {
+    /// 编译长边；Web 默认 512，Android 目标库用 640。
+    pub size: Option<u32>,
+}
+
 pub async fn marker(
     State(st): State<AppState>,
     user: AuthUser,
     AxPath(item_id): AxPath<String>,
+    Query(q): Query<MarkerQuery>,
 ) -> ApiResult<Response> {
+    let size = q.size.unwrap_or(TRACEAR_MAX_SIDE).clamp(256, TRACEAR_MARKER_MAX);
     let (id, image_name) = load_visible_item(&st, &user, &item_id).await?;
-    let path = ensure_tracear_marker(&st, &id, &image_name)
+    let path = ensure_tracear_marker(&st, &id, &image_name, size)
         .await
         .map_err(|e| ApiError::Internal(anyhow::anyhow!("TraceAR marker 生成失败：{e}")))?;
     crate::routes::media::file_response(&path, &Default::default(), "private, max-age=86400").await
@@ -152,26 +161,27 @@ fn tracear_dir(st: &AppState) -> PathBuf {
     st.cfg.data_dir.join("derived").join("tracear")
 }
 
-fn cache_key(item_id: &str, image_name: &str) -> String {
+fn cache_key(item_id: &str, image_name: &str, max_side: u32) -> String {
     let mut hasher = Sha256::new();
     hasher.update(image_name.as_bytes());
     hasher.update(b"\0");
-    hasher.update(TRACEAR_MAX_SIDE.to_le_bytes());
+    hasher.update(max_side.to_le_bytes());
     hasher.update(b"\0");
     hasher.update(TRACEAR_MARKER_VERSION.as_bytes());
     let hex = hex::encode(hasher.finalize());
     let short = &hex[..12];
-    format!("tracear-{item_id}-{short}-s{TRACEAR_MAX_SIDE}-{TRACEAR_MARKER_VERSION}.tracear")
+    format!("tracear-{item_id}-{short}-s{max_side}-{TRACEAR_MARKER_VERSION}.tracear")
 }
 
 async fn ensure_tracear_marker(
     st: &AppState,
     item_id: &str,
     image_name: &str,
+    max_side: u32,
 ) -> anyhow::Result<PathBuf> {
     let dir = tracear_dir(st);
     std::fs::create_dir_all(&dir)?;
-    let out = dir.join(cache_key(item_id, image_name));
+    let out = dir.join(cache_key(item_id, image_name, max_side));
     if out.exists() && std::fs::metadata(&out)?.len() > 16 {
         return Ok(out);
     }
@@ -187,7 +197,6 @@ async fn ensure_tracear_marker(
         out.file_name().and_then(|s| s.to_str()).unwrap_or("tracear"),
         uuid::Uuid::new_v4()
     ));
-    let max_side = TRACEAR_MAX_SIDE;
     let bytes = match tokio::task::spawn_blocking(move || compile_tracear_marker(&src, max_side))
         .await?
     {

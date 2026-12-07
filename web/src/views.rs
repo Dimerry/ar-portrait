@@ -51,6 +51,10 @@ pub struct Ctx {
     pub total: RwSignal<i64>,
     pub stats: RwSignal<Stats>,
     pub q: RwSignal<String>,
+    /// 相册排序：true=拍摄时间，false=入库时间
+    pub sort_taken: RwSignal<bool>,
+    /// 相册排序方向：true=新→旧
+    pub sort_desc: RwSignal<bool>,
     /// 每页数量：20 / 50 / 100
     pub page_size: RwSignal<i64>,
     pub detail: RwSignal<Option<Item>>,
@@ -84,6 +88,8 @@ impl Ctx {
             total: RwSignal::new(0),
             stats: RwSignal::new(Stats::default()),
             q: RwSignal::new(String::new()),
+            sort_taken: RwSignal::new(true),
+            sort_desc: RwSignal::new(true),
             page_size: RwSignal::new(20),
             detail: RwSignal::new(None),
             busy: RwSignal::new(false),
@@ -168,6 +174,8 @@ pub async fn load(ctx: Ctx) {
     if !kw.trim().is_empty() {
         qs.push_str(&format!("&q={}", enc(kw.trim())));
     }
+    qs.push_str(if ctx.sort_taken.get() { "&sort=taken" } else { "&sort=added" });
+    qs.push_str(if ctx.sort_desc.get() { "&order=desc" } else { "&order=asc" });
     match api::get::<ListResp>(&qs).await {
         Ok(r) => {
             if ctx.load_seq.get() != seq {
@@ -695,6 +703,17 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
     // 相册顶栏「分享链接管理」弹层
     let share_mgmt = RwSignal::new(false);
     let member_mgmt = RwSignal::new(false);
+    let cycle_sort = move |_| {
+        if ctx.sort_taken.get() {
+            if ctx.sort_desc.get() { ctx.sort_desc.set(false); }
+            else { ctx.sort_taken.set(false); ctx.sort_desc.set(true); }
+        } else {
+            if ctx.sort_desc.get() { ctx.sort_desc.set(false); }
+            else { ctx.sort_taken.set(true); ctx.sort_desc.set(true); }
+        }
+        ctx.page.set(1);
+        spawn_local(async move { load(ctx).await });
+    };
 
     let enter_sheet = move |kind: &'static str| {
         sheet_mode.set(true);
@@ -978,6 +997,11 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
                                 <button class="btn" title="查看和管理成员上传的照片，不计入管理员作品"
                                     on:click=move |_| member_mgmt.set(true)>"成员照片管理"</button>
                             </Show>
+                            <button class="btn" title="切换排序：拍摄/添加时间，点击切换升序降序"
+                                on:click=cycle_sort>
+                                {move || format!("{} {}", if ctx.sort_taken.get() { "拍摄时间" } else { "添加时间" },
+                                    if ctx.sort_desc.get() { "↓" } else { "↑" })}
+                            </button>
                         </Show>
                     </Show>
                     <Show when=move || ctx.nav.get() == Nav::Trash>
