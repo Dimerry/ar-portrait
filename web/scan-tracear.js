@@ -240,41 +240,64 @@
 
     (async function () {
       var sdk = await import('/next/tracear/index.js');
-      var compiler = null;
-      var compiled = [];
-      for (var i = 0; i < raw.length; i++) {
-        if (state !== s) return;
-        var t = raw[i];
-        try {
-          var data = null;
-          var aspect = 1;
-          if (t.markerUrl) {
-            setStatus('加载目标 ' + (i + 1) + ' / ' + raw.length + '…');
-            var mr = await fetch(t.markerUrl, { credentials: 'same-origin' });
-            if (mr.ok) {
-              data = new Uint8Array(await mr.arrayBuffer());
-              // marker header: "TRCR" + ver(u32) + width(u32) + height(u32) + ...
-              if (data.length >= 20) {
-                var dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
-                var mw = dv.getUint32(8, true);
-                var mh = dv.getUint32(12, true);
-                if (mw > 0 && mh > 0) aspect = mw / mh;
-              }
+      var compilerPromise = null;
+      function getCompiler() {
+        if (!compilerPromise) compilerPromise = import('/next/tracear/compiler.js');
+        return compilerPromise;
+      }
+      var loaded = new Array(raw.length);
+      var next = 0;
+      var done = 0;
+      var total = raw.length;
+      var concurrency = Math.min(6, total);
+
+      async function loadOne(t) {
+        var data = null;
+        var aspect = 1;
+        if (t.markerUrl) {
+          var mr = await fetch(t.markerUrl, { credentials: 'same-origin' });
+          if (mr.ok) {
+            data = new Uint8Array(await mr.arrayBuffer());
+            // marker header: "TRCR" + ver(u32) + width(u32) + height(u32) + ...
+            if (data.length >= 20) {
+              var dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+              var mw = dv.getUint32(8, true);
+              var mh = dv.getUint32(12, true);
+              if (mw > 0 && mh > 0) aspect = mw / mh;
             }
           }
-          if (!data) {
-            // 兼容旧服务端：无预编译 marker 时回退到浏览器编译。
-            if (!compiler) compiler = await import('/next/tracear/compiler.js');
-            setStatus('编译目标图 ' + (i + 1) + ' / ' + raw.length + '…');
-            var res = await fetch(t.imageUrl + (t.imageUrl.indexOf('?') >= 0 ? '&' : '?') + 'w=1024', { credentials: 'same-origin' });
-            if (!res.ok) continue;
-            var c = await compiler.compileImage(await res.blob(), 512);
-            if (c && c.data && c.data.length) { data = c.data; aspect = c.width / Math.max(1, c.height); }
-          }
-          if (data && data.length) compiled.push({ target: t, data: data, aspect: aspect });
-        } catch (e) { console.warn('tracear target load failed', t.id, e); }
+        }
+        if (!data) {
+          // 兼容旧服务端：无预编译 marker 时回退到浏览器编译。
+          var compiler = await getCompiler();
+          var res = await fetch(t.imageUrl + (t.imageUrl.indexOf('?') >= 0 ? '&' : '?') + 'w=1024', { credentials: 'same-origin' });
+          if (!res.ok) return null;
+          var c = await compiler.compileImage(await res.blob(), 512);
+          if (c && c.data && c.data.length) { data = c.data; aspect = c.width / Math.max(1, c.height); }
+        }
+        if (data && data.length) return { target: t, data: data, aspect: aspect };
+        return null;
       }
+
+      async function worker() {
+        while (next < total) {
+          if (state !== s) return;
+          var i = next++;
+          var t = raw[i];
+          setStatus('加载目标 ' + (done + 1) + ' / ' + total + '…');
+          try {
+            loaded[i] = await loadOne(t);
+          } catch (e) {
+            console.warn('tracear target load failed', t.id, e);
+          }
+          done++;
+          if (state === s) setStatus('加载目标 ' + done + ' / ' + total + '…');
+        }
+      }
+
+      await Promise.all(Array.from({ length: concurrency }, function () { return worker(); }));
       if (state !== s) return;
+      var compiled = loaded.filter(Boolean);
       if (!compiled.length) throw new Error('没有可用的目标图');
       s.compiled = compiled;
 
