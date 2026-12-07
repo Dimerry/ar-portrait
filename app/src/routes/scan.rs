@@ -20,7 +20,7 @@ use crate::AppState;
 const TRACEAR_MAX_SIDE: u32 = 512;
 const TRACEAR_MARKER_MAX: u32 = 1024;
 /// marker 编译参数版本：长边/编译器配置变化时递增，旧缓存自动失效。
-const TRACEAR_MARKER_VERSION: &str = "v2";
+const TRACEAR_MARKER_VERSION: &str = "v1";
 /// 单次下发给 Web 扫描的目标上限。
 const SCAN_TARGET_LIMIT: i64 = 100;
 
