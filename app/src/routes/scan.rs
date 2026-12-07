@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use axum::extract::{Path as AxPath, Query, State};
+use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::Json;
 use serde_json::{json, Value};
@@ -88,6 +89,58 @@ pub async fn targets(State(st): State<AppState>, user: AuthUser) -> ApiResult<Js
 
 /// GET /api/v1/scan/marker/{item_id} —— 返回该目标的预编译 TraceAR marker。
 /// 校验登录与可见性（与 targets 列表同规则），按需编译并缓存。
+/// POST /api/v1/scan/precompile?size=512 —— 管理员一次性编译当前可见的扫描目标。
+/// 只做服务端 marker 缓存，不改变作品；返回编译成功/失败数。
+pub async fn precompile(
+    State(st): State<AppState>,
+    user: AuthUser,
+    headers: HeaderMap,
+    Query(q): Query<MarkerQuery>,
+) -> ApiResult<Json<Value>> {
+    if !user.is_admin() {
+        return Err(ApiError::Forbidden);
+    }
+    crate::auth::check_csrf(&user, &headers)?;
+    let size = q.size.unwrap_or(TRACEAR_MAX_SIDE).clamp(256, TRACEAR_MARKER_MAX);
+    let started = std::time::Instant::now();
+
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT i.id, i.image_name
+           FROM items i
+           WHERE i.deleted_at IS NULL AND i.status = 'ready' AND i.image_name <> ''
+             AND i.video_name IS NOT NULL AND i.video_name <> ''
+             AND i.owner_id = ?
+           ORDER BY i.created_at DESC
+           LIMIT ?"#,
+    )
+    .bind(&user.id)
+    .bind(SCAN_TARGET_LIMIT)
+    .fetch_all(&st.pool)
+    .await
+    .map_err(ApiError::from)?;
+
+    let total = rows.len();
+    let mut compiled = 0usize;
+    let mut failed = 0usize;
+    for (id, image) in rows {
+        match ensure_tracear_marker(&st, &id, &image, size).await {
+            Ok(_) => compiled += 1,
+            Err(e) => {
+                failed += 1;
+                tracing::warn!(item = %id, error = %e, "precompile scan marker failed");
+            }
+        }
+    }
+    Ok(Json(json!({
+        "ok": true,
+        "total": total,
+        "compiled": compiled,
+        "failed": failed,
+        "size": size,
+        "elapsedMs": started.elapsed().as_millis() as u64,
+    })))
+}
+
 #[derive(serde::Deserialize)]
 pub struct MarkerQuery {
     /// 编译长边；Web 默认 512，Android 目标库用 640。

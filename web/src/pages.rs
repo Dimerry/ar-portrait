@@ -1442,6 +1442,7 @@ pub fn SystemPage(ctx: Ctx) -> impl IntoView {
     let cert_ref = NodeRef::<leptos::html::Input>::new();
     let key_ref = NodeRef::<leptos::html::Input>::new();
     let days = RwSignal::new(String::from("7"));
+    let precompiling = RwSignal::new(false);
     // 自动清理是否已关闭（设置值为 0）；手动清理里 0 另有含义，不能混用
     let auto_off = RwSignal::new(false);
 
@@ -1489,6 +1490,25 @@ pub fn SystemPage(ctx: Ctx) -> impl IntoView {
                 Ok(r) => { toast(ctx, &format!("已清理 {} 个文件，释放 {}", r.removed, fmt_size(r.freed_bytes))); reload(); }
                 Err(e) => fail(ctx, e),
             }
+        });
+    };
+
+    let precompile = move |_| {
+        if precompiling.get() { return; }
+        precompiling.set(true);
+        spawn_local(async move {
+            match api::post_empty::<serde_json::Value>("/api/v1/scan/precompile").await {
+                Ok(v) => {
+                    let total = v.get("total").and_then(|x| x.as_u64()).unwrap_or(0);
+                    let compiled = v.get("compiled").and_then(|x| x.as_u64()).unwrap_or(0);
+                    let failed = v.get("failed").and_then(|x| x.as_u64()).unwrap_or(0);
+                    let mut msg = format!("扫描目标预编译完成：{compiled}/{total}");
+                    if failed > 0 { msg.push_str(&format!("，失败 {failed}")); }
+                    toast(ctx, &msg);
+                }
+                Err(e) => fail(ctx, e),
+            }
+            precompiling.set(false);
         });
     };
 
@@ -1724,6 +1744,9 @@ pub fn SystemPage(ctx: Ctx) -> impl IntoView {
                         <option value="0" selected=move || days.get() == "0">"清理 1 小时前的缓存"</option>
                     </select>
                     <button class="btn primary" on:click=cleanup>"清理衍生缓存"</button>
+                    <button class="btn" disabled=move || precompiling.get() on:click=precompile>
+                        {move || if precompiling.get() { "预编译中…" } else { "预编译扫描目标" }}
+                    </button>
                 </div>
                 <p class="muted small">"清理只影响目标图 / 拼版 PNG，下次打印按需重建；相册原件与数据库不受影响。"</p>
             </div>
