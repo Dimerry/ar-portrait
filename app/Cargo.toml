@@ -1,6 +1,6 @@
 [package]
 name = "ar-portrait"
-version = "0.2.18-exp9"
+version = "0.2.18-exp10"
 edition = "2021"
 rust-version = "1.80"
 description = "AR Portrait: single-binary AR photo/video studio (axum + Leptos)"

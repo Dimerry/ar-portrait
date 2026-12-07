@@ -20,7 +20,7 @@ use crate::AppState;
 const TRACEAR_MAX_SIDE: u32 = 512;
 const TRACEAR_MARKER_MAX: u32 = 1024;
 /// marker 编译参数版本：长边/编译器配置变化时递增，旧缓存自动失效。
-const TRACEAR_MARKER_VERSION: &str = "v1";
+const TRACEAR_MARKER_VERSION: &str = "v2";
 /// 单次下发给 Web 扫描的目标上限。
 const SCAN_TARGET_LIMIT: i64 = 100;
 
@@ -250,7 +250,17 @@ async fn ensure_tracear_marker(
         out.file_name().and_then(|s| s.to_str()).unwrap_or("tracear"),
         uuid::Uuid::new_v4()
     ));
-    let bytes = match tokio::task::spawn_blocking(move || compile_tracear_marker(&src, max_side))
+    // 用显示方向尺寸编译：手机竖拍 JPEG 常是 5712x4284 + EXIF Orientation 6，
+    // 直接按编码宽高编译会把 marker 做成横版，Web/安卓贴视频时被严重裁切。
+    let probe = crate::transcode::probe_media(&src).await.unwrap_or_default();
+    let (dw, dh) = match (probe.width, probe.height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => (w as u32, h as u32),
+        _ => (0, 0),
+    };
+    if dw == 0 || dh == 0 {
+        anyhow::bail!("无法读取目标图尺寸：{}", image_name);
+    }
+    let bytes = match tokio::task::spawn_blocking(move || compile_tracear_marker(&src, max_side, dw, dh))
         .await?
     {
         Ok(b) => b,
@@ -270,8 +280,10 @@ async fn ensure_tracear_marker(
     Ok(out)
 }
 
-fn compile_tracear_marker(src: &Path, max_side: u32) -> anyhow::Result<Vec<u8>> {
-    let (w, h) = probe_size(src)?;
+fn compile_tracear_marker(src: &Path, max_side: u32, w: u32, h: u32) -> anyhow::Result<Vec<u8>> {
+    if w == 0 || h == 0 {
+        anyhow::bail!("目标图尺寸无效");
+    }
     let scale = (max_side as f32 / (w.max(h) as f32)).min(1.0);
     let nw = ((w as f32 * scale).round() as u32).max(1);
     let nh = ((h as f32 * scale).round() as u32).max(1);
@@ -313,33 +325,3 @@ fn compile_tracear_marker(src: &Path, max_side: u32) -> anyhow::Result<Vec<u8>> 
     Ok(marker.to_bytes())
 }
 
-fn probe_size(src: &Path) -> anyhow::Result<(u32, u32)> {
-    let out = std::process::Command::new("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=width,height",
-            "-of",
-            "csv=p=0:s=x",
-        ])
-        .arg(src)
-        .output()?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        anyhow::bail!("ffprobe 失败：{err}");
-    }
-    let s = String::from_utf8_lossy(&out.stdout);
-    let s = s.trim();
-    let (w, h) = s
-        .split_once('x')
-        .ok_or_else(|| anyhow::anyhow!("ffprobe 输出异常：{s}"))?;
-    let w: u32 = w.trim().parse()?;
-    let h: u32 = h.trim().parse()?;
-    if w == 0 || h == 0 {
-        anyhow::bail!("图片尺寸无效：{w}x{h}");
-    }
-    Ok((w, h))
-}

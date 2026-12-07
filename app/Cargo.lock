@@ -49,7 +49,7 @@ dependencies = [
 
 [[package]]
 name = "ar-portrait"
-version = "0.2.18-exp9"
+version = "0.2.18-exp10"
 dependencies = [
  "anyhow",
  "argon2",
