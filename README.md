@@ -154,7 +154,6 @@ cd app && AR_DATA_DIR=./data cargo run
 | `AR_PRINT_TIMEOUT_MIN` | `15` | 「打印中」超过多少分钟仍未完成就取消 CUPS 作业并标失败 |
 | `AR_SCAN_CONCURRENCY` | `64` | 局域网打印机扫描并发数；调低更稳、调高更快 |
 | `AR_SCAN_TIMEOUT_MS` | `700` | 单个 IP:端口探测超时（毫秒） |
-| `AR_FONT_DIR` | `/app/fonts` | 边框字体目录；本地运行可指向仓库内字体目录 |
 | `CUPS_SERVER` | 空 | 填 `host:631` 使用外部 CUPS；留空则用容器内 cupsd |
 | `AR_DB_POOL` | `24` | SQLite 连接池上限；连接会占内存 |
 | `AR_DB_CACHE_MB` | `64` | SQLite 每连接页缓存（计入进程 RSS）；默认已按小内存收紧 |
@@ -253,7 +252,7 @@ IPP 的 `media-col-database` 也对 4×6 给出了四边 margin=0 的条目；�
 
 - 数据库：`$AR_DATA_DIR/ar-portrait.db`（WAL 模式，另有 `-wal` / `-shm` 边车文件）
 - 媒体：`$AR_DATA_DIR/media`，按哈希命名，原始文件与衍生图分离
-- 备份：`$AR_DATA_DIR/backups`，管理接口生成的库快照为 `ar-portrait-<时间戳>.db`；自动保留最近 10 份，恢复仍需手工替换数据库
+- 备份：`$AR_DATA_DIR/backups`，管理接口生成的库快照为 `ar-portrait-<时间戳>.db`；实验分支 0.2.18-exp16 起自动保留最近 10 份，恢复仍需手工替换数据库
 - 若数据目录内存在历史命名的库文件，启动时会自动接管为新库名，无需手工搬迁
 
 ## API 概览
