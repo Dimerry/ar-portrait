@@ -42,6 +42,8 @@ pub struct ListQuery {
     /// 1 = 只看回收站
     pub trash: Option<i64>,
     pub family_id: Option<String>,
+    /// 管理员专用：`members` 查看其他成员的作品；默认只列自己的作品。
+    pub scope: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -72,8 +74,20 @@ pub async fn list(
             .filter(|s| !s.is_empty())
             .map(|s| format!("%{s}%"));
 
+    let members_scope = q.scope.as_deref() == Some("members");
+    if members_scope && !user.is_admin() {
+        return Err(ApiError::Forbidden);
+    }
     let mut where_sql = String::from(" WHERE 1 = 1");
-    if !user.is_admin() {
+    if user.is_admin() {
+        // 管理员默认只看自己的作品；其他成员的照片走 scope=members 单独管理，
+        // 不能再混进管理员相册/目标库/安卓同步。
+        where_sql.push_str(if members_scope {
+            " AND owner_id <> ?"
+        } else {
+            " AND owner_id = ?"
+        });
+    } else {
         // 普通用户：本人条目 + 所属家庭共享条目
         // 回收站（deleted_at IS NOT NULL）只给 owner 自己看；家庭共享只在未删除时放行。
         // 这样 trash=1 时家庭成员的条目不会混进别人的回收站。
@@ -100,7 +114,9 @@ pub async fn list(
     macro_rules! bind_filters {
         ($q:expr, $user:expr, $status:expr, $family:expr, $kw:expr) => {{
             let mut q = $q;
-            if !$user.is_admin() {
+            if $user.is_admin() {
+                q = q.bind(&$user.id);
+            } else {
                 q = q.bind(&$user.id).bind(&$user.id);
             }
             if let Some(s) = $status {
@@ -708,13 +724,13 @@ pub async fn stats(State(st): State<AppState>, user: AuthUser) -> ApiResult<Json
     // 列表对家庭成员可见，统计也必须按同一可见范围；回收站计数只算 owner，
     // 与 trash 列表的“只给 owner 看”保持一致。
     let vis = if user.is_admin() {
-        "1 = 1"
+        "owner_id = ?"
     } else {
         "(owner_id = ? OR (deleted_at IS NULL AND family_id IS NOT NULL AND family_id IN \
           (SELECT family_id FROM family_members WHERE user_id = ?)))"
     };
     let own = if user.is_admin() {
-        "1 = 1"
+        "owner_id = ?"
     } else {
         "owner_id = ?"
     };
@@ -730,7 +746,9 @@ pub async fn stats(State(st): State<AppState>, user: AuthUser) -> ApiResult<Json
              (SELECT COALESCE(SUM(size_bytes), 0) FROM o WHERE deleted_at IS NOT NULL)"#
     );
     let mut q = sqlx::query_as::<_, (i64, i64, i64, i64, i64, i64)>(&sql);
-    if !user.is_admin() {
+    if user.is_admin() {
+        q = q.bind(&user.id).bind(&user.id);
+    } else {
         q = q.bind(&user.id).bind(&user.id).bind(&user.id);
     }
     let (total, ready, processing, trashed, size_bytes, trashed_bytes) =
@@ -770,17 +788,9 @@ pub async fn empty_trash(
         original_video_name: Option<String>,
     }
 
-    let sql = if user.is_admin() {
-        "SELECT id, image_name, video_name, target_name, original_image_name, original_video_name \
-         FROM items WHERE deleted_at IS NOT NULL"
-    } else {
-        "SELECT id, image_name, video_name, target_name, original_image_name, original_video_name \
-         FROM items WHERE deleted_at IS NOT NULL AND owner_id = ?"
-    };
-    let mut q = sqlx::query_as::<_, TrashedItem>(sql);
-    if !user.is_admin() {
-        q = q.bind(&user.id);
-    }
+    let sql = "SELECT id, image_name, video_name, target_name, original_image_name, original_video_name \
+               FROM items WHERE deleted_at IS NOT NULL AND owner_id = ?";
+    let mut q = sqlx::query_as::<_, TrashedItem>(sql).bind(&user.id);
     let rows = q.fetch_all(&st.pool).await?;
     if rows.is_empty() {
         return Ok(Json(json!({ "removed": 0, "freedBytes": 0 })));

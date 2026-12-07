@@ -16,25 +16,43 @@ pub async fn targets(State(st): State<AppState>, user: AuthUser) -> ApiResult<Js
         image_name: String,
         video_name: String,
     }
-    let rows: Vec<Row> = sqlx::query_as(
-        r#"SELECT i.id, i.title, i.image_name, i.video_name
-           FROM items i
-           WHERE i.deleted_at IS NULL AND i.status = 'ready' AND i.image_name <> ''
-             AND i.video_name IS NOT NULL AND i.video_name <> ''
-             AND (
-               i.owner_id = ?
-               OR (i.family_id IS NOT NULL AND i.family_id IN (
-                     SELECT family_id FROM family_members WHERE user_id = ?
-               ))
-             )
-           ORDER BY i.created_at DESC
-           LIMIT 50"#,
-    )
-    .bind(&user.id)
-    .bind(&user.id)
-    .fetch_all(&st.pool)
-    .await
-    .map_err(ApiError::from)?;
+    // 管理员的扫描目标库只含自己的作品；成员照片由「成员照片管理」单独处理，
+    // 不能作为管理员的目标同步给 Android 客户端。
+    let rows: Vec<Row> = if user.is_admin() {
+        sqlx::query_as(
+            r#"SELECT i.id, i.title, i.image_name, i.video_name
+               FROM items i
+               WHERE i.deleted_at IS NULL AND i.status = 'ready' AND i.image_name <> ''
+                 AND i.video_name IS NOT NULL AND i.video_name <> ''
+                 AND i.owner_id = ?
+               ORDER BY i.created_at DESC
+               LIMIT 50"#,
+        )
+        .bind(&user.id)
+        .fetch_all(&st.pool)
+        .await
+        .map_err(ApiError::from)?
+    } else {
+        sqlx::query_as(
+            r#"SELECT i.id, i.title, i.image_name, i.video_name
+               FROM items i
+               WHERE i.deleted_at IS NULL AND i.status = 'ready' AND i.image_name <> ''
+                 AND i.video_name IS NOT NULL AND i.video_name <> ''
+                 AND (
+                   i.owner_id = ?
+                   OR (i.family_id IS NOT NULL AND i.family_id IN (
+                         SELECT family_id FROM family_members WHERE user_id = ?
+                   ))
+                 )
+               ORDER BY i.created_at DESC
+               LIMIT 50"#,
+        )
+        .bind(&user.id)
+        .bind(&user.id)
+        .fetch_all(&st.pool)
+        .await
+        .map_err(ApiError::from)?
+    };
 
     let list: Vec<Value> = rows
         .into_iter()
