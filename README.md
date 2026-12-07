@@ -254,7 +254,7 @@ IPP 的 `media-col-database` 也对 4×6 给出了四边 margin=0 的条目；�
 
 - 数据库：`$AR_DATA_DIR/ar-portrait.db`（WAL 模式，另有 `-wal` / `-shm` 边车文件）
 - 媒体：`$AR_DATA_DIR/media`，按哈希命名，原始文件与衍生图分离
-- 备份：`$AR_DATA_DIR/backups`，管理接口生成的库快照为 `ar-portrait-<时间戳>.db`
+- 备份：`$AR_DATA_DIR/backups`，管理接口生成的库快照为 `ar-portrait-<时间戳>.db`；自动保留最近 10 份，恢复仍需手工替换数据库
 - 若数据目录内存在历史命名的库文件，启动时会自动接管为新库名，无需手工搬迁
 
 ## API 概览

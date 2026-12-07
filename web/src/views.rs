@@ -1269,26 +1269,29 @@ pub fn PrintDialog(ctx: Ctx, draft: RwSignal<Option<PrintDraft>>, on_saved: Call
 
     // 字体清单晚于草稿加载时，也把无效的默认字体收敛到第一项。
     Effect::new(move |_| {
+        let Some(d) = draft.get() else {
+            return;
+        };
         let fonts = border_fonts.get();
         if fonts.is_empty() {
             // 服务端没有可用字体时不允许开启自定义边框，避免提交后 400。
-            draft.update(|d| {
-                if let Some(d) = d {
-                    if d.border_custom {
+            if d.border_custom {
+                draft.update(|d| {
+                    if let Some(d) = d {
                         d.border_custom = false;
                     }
-                }
-            });
+                });
+            }
             return;
         }
-        let first = fonts[0].id.clone();
-        draft.update(|d| {
-            if let Some(d) = d {
-                if !fonts.iter().any(|f| f.id == d.border_font) {
+        if !fonts.iter().any(|f| f.id == d.border_font) {
+            let first = fonts[0].id.clone();
+            draft.update(|d| {
+                if let Some(d) = d {
                     d.border_font = first;
                 }
-            }
-        });
+            });
+        }
     });
 
     // 打印机能力：从 CUPS PPD 读无边距/质量/颜色/纸张类型，不在前端写死。
