@@ -3,8 +3,8 @@
 //! - `/next/*` 保留为灰度入口（相对路径产物，两处都能加载）
 //! - `/` 给 Leptos 壳，产物缺失时返回说明页
 //!
-//! 构建：`cd web && trunk build --release`，产物在 `web/dist`；
-//! 运行时可用 `AR_WEB_DIST` 指定其他目录（容器内建议放镜像只读层）。
+//! 构建：仓库根目录 `bash scripts/build_web.sh`，产物在 `app/static/web/dist`；
+//! 运行时可用 `AR_WEB_DIST` 指定其他目录（容器内为 `/app/static/web/dist`）。
 //! 未构建时返回说明页，提示先构建前端。
 
 use std::path::{Component, Path, PathBuf};
@@ -22,13 +22,9 @@ const NOT_BUILT: &str = r#"<!doctype html><html lang="zh-CN"><meta charset="utf-
 <style>body{font:15px/1.7 -apple-system,"PingFang SC",sans-serif;max-width:640px;margin:12vh auto;padding:0 20px;color:#241f1b;background:#f7f5f2}
 code{background:#fff;border:1px solid #e8e0d8;border-radius:6px;padding:2px 6px}a{color:#c2703c}</style>
 <h2>Leptos 前端还没有构建</h2>
-<p>在构建机执行：</p>
-<pre><code>cd web
-rustup target add wasm32-unknown-unknown
-cargo install trunk --locked
-trunk build --release
-cp -r dist ../data/web</code></pre>
-<p>然后用 <code>AR_WEB_DIST=/data/web</code> 启动服务，或把产物放到容器内 <code>web/dist</code>。</p>
+<p>在仓库根目录执行：</p>
+<pre><code>bash scripts/build_web.sh</code></pre>
+<p>脚本会把产物写到 <code>app/static/web/dist</code>，Docker 构建会自动打进镜像（<code>AR_WEB_DIST=/app/static/web/dist</code>）。本地从 <code>app/</code> 启动时可用 <code>AR_WEB_DIST=static/web/dist</code>。</p>
 <p>构建完成后刷新本页即可。</p></html>"#;
 
 fn dist_dir() -> PathBuf {

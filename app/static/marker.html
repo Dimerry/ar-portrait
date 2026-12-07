@@ -137,10 +137,10 @@
       const hint = $("#hint");
       if(info.printerConfigured){
         hint.classList.add("show");
-        hint.textContent = "打印机已就绪，可直接入队打印；如未就绪请先在设置中确认 AR_PRINTER_HOST。";
+        hint.textContent = "打印机已就绪，可直接入队打印；如未就绪，请在 Web「打印队列 → 打印机」里检查连接。";
       }else{
         hint.classList.add("show");
-        hint.textContent = "打印机未配置（AR_PRINTER_HOST 为空）：入队后会保持排队状态，配置后自动开始打印。";
+        hint.textContent = "还没有可用打印机：请在 Web「打印队列 → 打印机」里连接（AR_PRINTER_HOST 仅作兜底）；配置后会自动开始打印。";
       }
     }catch(e){
       $("#meta").textContent = e.message;

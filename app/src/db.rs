@@ -17,13 +17,16 @@ pub async fn adopt_legacy_db(cfg: &Config) -> anyhow::Result<()> {
     if !legacy.exists() {
         return Ok(());
     }
-    tokio::fs::rename(&legacy, &target).await?;
+    // 先搬 WAL / SHM，最后搬主库：`target.exists()` 是迁移完成的标志。
+    // 若中途崩溃，主库仍在旧名下，下次启动会重新接管剩余边车文件，
+    // 不会出现「新库名已存在、旧 WAL 被永久遗留」的半迁移状态。
     for suffix in ["-wal", "-shm"] {
         let from = cfg.data_dir.join(format!("{LEGACY}{suffix}"));
         if from.exists() {
             tokio::fs::rename(&from, cfg.data_dir.join(format!("ar-portrait.db{suffix}"))).await?;
         }
     }
+    tokio::fs::rename(&legacy, &target).await?;
     tracing::info!(from = %legacy.display(), to = %target.display(), "启用现行数据库文件名");
     Ok(())
 }

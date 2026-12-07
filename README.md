@@ -266,7 +266,7 @@ IPP 的 `media-col-database` 也对 4×6 给出了四边 margin=0 的条目；�
 | 媒体 | `POST /media?name=`、`DELETE /media/{name}`（删未引用的孤儿上传）、`GET /f/{name}`（支持 Range） |
 | 打印 | `GET /api/v1/printers`、`POST /api/v1/printers/probe-all`、`POST /api/v1/printers/connect`、`PATCH/DELETE /api/v1/printers/{id}`、`POST /api/v1/printers/scan`、`POST /api/v1/printers/{id}/probe`、`POST /api/v1/items/{id}/print`、`GET/DELETE /api/v1/print-jobs`（DELETE 清空已结束记录）、`POST /api/v1/print-jobs/{id}/{cancel,retry,release}` |
 | 家庭 | `GET/POST /families`、`POST /families/{id}/members` |
-| 分享 | `POST /share`、`GET /share/{token}` |
+| 分享 | `GET/POST /items/{id}/shares`、`GET /shares`、`DELETE /shares/{id}`、`GET /api/public/shares/{token}`、`GET /s/{token}`（分享页） |
 | 系统 | `GET /system/stats`、`POST /system/cleanup`、`POST /system/backup` |
 | 客户端 | `GET /api/app/latest`、`GET /api/app/download/{name}` |
 | 探针 | `GET /healthz`、`GET /readyz` |

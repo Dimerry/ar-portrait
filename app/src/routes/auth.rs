@@ -407,7 +407,18 @@ pub async fn bootstrap_admin(st: &AppState) -> anyhow::Result<()> {
     }
 
     let (password, generated) = match std::env::var("AR_ADMIN_PASSWORD") {
-        Ok(p) if p.trim().len() >= 8 => (p, false),
+        Ok(p) => {
+            // 长度判断与最终入库必须用同一个串：先 trim 掉环境变量常见的首尾空白，
+            // 再按字符数（不是字节数）要求至少 8 位。
+            let p = p.trim().to_string();
+            if p.chars().count() >= 8 {
+                (p, false)
+            } else {
+                let mut raw = [0u8; 9];
+                rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut raw);
+                (hex::encode(raw)[..12].to_string(), true)
+            }
+        }
         _ => {
             let mut raw = [0u8; 9];
             rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut raw);

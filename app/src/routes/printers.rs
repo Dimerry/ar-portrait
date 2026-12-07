@@ -1768,7 +1768,7 @@ async fn http_title(host: &str, port: u16) -> Option<String> {
 /// 每 IP 只探 3 个打印端口；默认 192 并发、300ms 超时，单个 /24 约 1~3 秒。
 /// 并发/超时可用 `AR_SCAN_CONCURRENCY` / `AR_SCAN_TIMEOUT_MS` 调整（USB 转网络
 /// 打印服务器建议 16 并发、800ms）。指定 `?subnet=192.168.1` 时只扫该网段，
-/// 不再追加常见网段兜底。
+/// 不再追加常见网段兜底；格式不合法直接返回 400，避免静默退化成全量扫描。
 pub async fn scan(
     State(st): State<AppState>,
     user: AuthUser,
@@ -1780,7 +1780,12 @@ pub async fn scan(
     let started = std::time::Instant::now();
 
     let local = local_v4();
-    let explicit = q.subnet.as_deref().and_then(parse_prefix);
+    let explicit = match q.subnet.as_deref() {
+        Some(s) => Some(parse_prefix(s).ok_or_else(|| {
+            ApiError::BadRequest("subnet 格式不合法，应形如 192.168.1".into())
+        })?),
+        None => None,
+    };
     let mut prefixes: Vec<[u8; 3]> = Vec::new();
     let rows = sqlx::query("SELECT host, port FROM printers")
         .fetch_all(&st.pool)

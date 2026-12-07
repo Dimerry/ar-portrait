@@ -2877,7 +2877,7 @@ fn ShareManage(ctx: Ctx, open: RwSignal<bool>) -> impl IntoView {
 /* ---------------- 全屏扫描识别（网页版） ---------------- */
 
 thread_local! {
-    /// 扫描层卸载时要执行的本地资源清理（摄像头流、定时器、history 监听）。
+    /// 扫描层卸载时要执行的本地资源清理（定时器、history 监听）。
     /// 放到 thread_local 里，避免 on_cleanup 要求清理闭包实现 Send + Sync。
     static SCAN_CLEANUP: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
 }
@@ -2898,12 +2898,8 @@ extern "C" {
     );
     #[wasm_bindgen(js_name = "ARScanStop")]
     fn ar_scan_stop();
-    #[wasm_bindgen(js_name = "ARScanLocked")]
-    fn ar_scan_locked() -> bool;
     #[wasm_bindgen(js_name = "ARScanSetMuted")]
     fn ar_scan_set_muted(muted: bool);
-    #[wasm_bindgen(js_name = "ARScanHasTargets")]
-    fn ar_scan_has_targets() -> bool;
     #[wasm_bindgen(js_name = "ARScanSetTorch")]
     fn ar_scan_set_torch(camera: &web_sys::HtmlVideoElement, on: bool) -> bool;
 }
@@ -2922,7 +2918,6 @@ fn ScanOverlay(ctx: Ctx) -> impl IntoView {
     let muted = RwSignal::new(true);
     let torch_on = RwSignal::new(false);
 
-    let stream: Rc<RefCell<Option<web_sys::MediaStream>>> = Rc::new(RefCell::new(None));
     let press_id: Rc<Cell<Option<i32>>> = Rc::new(Cell::new(None));
     let pushed = Rc::new(Cell::new(false));
     let closing = Rc::new(Cell::new(false));
@@ -3045,7 +3040,6 @@ fn ScanOverlay(ctx: Ctx) -> impl IntoView {
 
     {
         let cancel_cleanup = cancel_press.clone();
-        let stream = stream.clone();
         let pop_cleanup = pop_cb.clone();
         let video_cleanup = video_ref;
         SCAN_CLEANUP.with(|slot| {
@@ -3053,13 +3047,6 @@ fn ScanOverlay(ctx: Ctx) -> impl IntoView {
                 cancel_cleanup();
                 if let Some(v) = video_cleanup.get_untracked() {
                     ar_scan_set_torch(&v, false);
-                }
-                if let Some(s) = stream.borrow_mut().take() {
-                    for t in s.get_tracks().iter() {
-                        if let Ok(track) = t.dyn_into::<web_sys::MediaStreamTrack>() {
-                            track.stop();
-                        }
-                    }
                 }
                 ar_scan_stop();
                 let _ = window().remove_event_listener_with_callback(
