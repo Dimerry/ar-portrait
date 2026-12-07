@@ -11,6 +11,7 @@ WORKDIR /src
 
 # 先复制清单做依赖层缓存
 COPY Cargo.toml Cargo.lock ./
+COPY tracear-core ./tracear-core
 RUN mkdir -p src && printf 'fn main(){}\n' > src/main.rs && cargo build --release || true
 
 COPY src ./src

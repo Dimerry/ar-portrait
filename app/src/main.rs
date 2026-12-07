@@ -277,6 +277,7 @@ async fn main() -> anyhow::Result<()> {
             get(routes::printers::capabilities),
         )
         .route("/api/v1/scan/targets", get(routes::scan::targets))
+        .route("/api/v1/scan/marker/{item_id}", get(routes::scan::marker))
         // 运维：存储用量与衍生缓存清理
         .route("/api/v1/system/storage", get(routes::system::storage))
         .route("/api/v1/system/cleanup", post(routes::system::cleanup))

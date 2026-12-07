@@ -547,6 +547,9 @@ pub struct ScanTarget {
     pub title: String,
     pub image_url: String,
     pub video_url: String,
+    /// 服务端预编译的 TraceAR marker（.tracear）；旧服务端无此字段时前端回退浏览器编译。
+    #[serde(default)]
+    pub marker_url: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

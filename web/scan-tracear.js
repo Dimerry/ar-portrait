@@ -4,6 +4,9 @@
  * 对不上：TraceAR 的 update 事件直接给 marker px -> 处理帧 px 的 homography，
  * 把它和视频显示用的 cover 变换合成后写成 CSS matrix3d，视频四角就严格
  * 落在实体照片四角上。摄像头本身铺满取景框（实景背景）。
+ *
+ * 目标 marker 优先使用服务端预编译的 .tracear（markerUrl）；旧服务端无该字段时
+ * 回退到浏览器内下载原图并编译。
  */
 (function () {
   'use strict';
@@ -236,24 +239,40 @@
     setStatus('加载 TraceAR…'); setArStatus('');
 
     (async function () {
-      var mods = await Promise.all([
-        import('/next/tracear/index.js'),
-        import('/next/tracear/compiler.js'),
-      ]);
-      var sdk = mods[0], compiler = mods[1];
+      var sdk = await import('/next/tracear/index.js');
+      var compiler = null;
       var compiled = [];
       for (var i = 0; i < raw.length; i++) {
         if (state !== s) return;
         var t = raw[i];
-        setStatus('编译目标图 ' + (i + 1) + ' / ' + raw.length + '…');
         try {
-          var res = await fetch(t.imageUrl + (t.imageUrl.indexOf('?') >= 0 ? '&' : '?') + 'w=1024', { credentials: 'same-origin' });
-          if (!res.ok) continue;
-          var c = await compiler.compileImage(await res.blob(), 512);
-          if (c && c.data && c.data.length) {
-            compiled.push({ target: t, data: c.data, aspect: c.width / Math.max(1, c.height) });
+          var data = null;
+          var aspect = 1;
+          if (t.markerUrl) {
+            setStatus('加载目标 ' + (i + 1) + ' / ' + raw.length + '…');
+            var mr = await fetch(t.markerUrl, { credentials: 'same-origin' });
+            if (mr.ok) {
+              data = new Uint8Array(await mr.arrayBuffer());
+              // marker header: "TRCR" + ver(u32) + width(u32) + height(u32) + ...
+              if (data.length >= 20) {
+                var dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+                var mw = dv.getUint32(8, true);
+                var mh = dv.getUint32(12, true);
+                if (mw > 0 && mh > 0) aspect = mw / mh;
+              }
+            }
           }
-        } catch (e) { console.warn('tracear target compile failed', t.id, e); }
+          if (!data) {
+            // 兼容旧服务端：无预编译 marker 时回退到浏览器编译。
+            if (!compiler) compiler = await import('/next/tracear/compiler.js');
+            setStatus('编译目标图 ' + (i + 1) + ' / ' + raw.length + '…');
+            var res = await fetch(t.imageUrl + (t.imageUrl.indexOf('?') >= 0 ? '&' : '?') + 'w=1024', { credentials: 'same-origin' });
+            if (!res.ok) continue;
+            var c = await compiler.compileImage(await res.blob(), 512);
+            if (c && c.data && c.data.length) { data = c.data; aspect = c.width / Math.max(1, c.height); }
+          }
+          if (data && data.length) compiled.push({ target: t, data: data, aspect: aspect });
+        } catch (e) { console.warn('tracear target load failed', t.id, e); }
       }
       if (state !== s) return;
       if (!compiled.length) throw new Error('没有可用的目标图');
