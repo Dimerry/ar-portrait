@@ -1,19 +1,18 @@
 # AR Portrait
 
-把纸质照片变成动态影像的家庭 AR 相册。上传照片与视频，排版打印成 4×6 实体照片，用设备端客户端（推荐 PhotonCamera-ar-portrait，或历史 ar-portrait-Android 1.3.0）对准照片即可看到照片「活」起来。
+把纸质照片变成动态影像的家庭 AR 相册。上传照片与视频，排版打印成实体照片，用设备端（本项目自带 web 端，android推荐 PhotonCamera-ar-portrait）对准照片即可看到照片「动」起来。
 
 服务端是单个 Rust 二进制：axum 提供 API，Leptos（CSR/WASM）提供 Web 界面，SQLite 存元数据，Docker 单容器交付。
 
 ## 相关项目
 
-本仓库是服务端 + Web 管理端，覆盖账号、作品、媒体、打印、家庭、分享与客户端分发。Web 端内置全屏扫描：浏览器摄像头采集 → TraceAR 图像跟踪 → 用 homography 把关联视频原位贴到实体照片上；iOS/Android 浏览器可用，SDK 约 95 KiB。设备端客户端仍提供更稳的连续跟踪与性能，本服务通过 `/api/v1`、`/api/app/*` 把素材、匹配与分发能力开放给包括 PhotonCamera-ar-portrait、ar-portrait-Android 在内的任何客户端。
+本仓库是服务端 + Web 管理端，覆盖账号、作品、媒体、打印、家庭、分享与客户端分发。Web 端内置全屏扫描：浏览器摄像头采集 → TraceAR 图像跟踪 → 用 homography 把关联视频原位贴到实体照片上；iOS/Android 浏览器可用，SDK 约 95 KiB。设备端客户端提供更稳的连续跟踪与性能，本服务通过 `/api/v1`、`/api/app/*` 把素材、匹配与分发能力开放给包括 PhotonCamera-ar-portrait、ar-portrait-Android 在内的任何客户端。
 
-- [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)：**后续推荐的 Android 客户端**。基于 Camera2，可探测公开与厂商隐藏相机 ID，直接切换超广角/主摄/长焦；包体明显更大，功能更多（LUT/色彩配方、不限张数高速连拍、多帧合成/超分辨率、多厂商动态照片、AI 虚化、幻影模式、AI 仿色、TraceAR 扫描/叠加）。
-- [ar-portrait-Android](https://github.com/Dimerry/ar-portrait-Android)：历史 Android 客户端。`main` 1.3.0 是**最后一个版本**，基于 CameraX，连接本服务后获得云端素材库、家庭、回收站、打印等功能；`offline` 1.3.0 起只做有限维护，是纯本地版本，不依赖本服务。
+- [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)：**后续推荐的 Android 客户端**。基于 Camera2，可探测厂商公开与隐藏相机 ID，直接切换超广角/主摄/长焦；包体明显更大，功能更多（LUT/色彩配方、不限张数高速连拍、多帧合成/超分辨率、多厂商动态照片、AI 虚化、幻影模式、AI 仿色、TraceAR 扫描/叠加）。
+- [ar-portrait-Android](https://github.com/Dimerry/ar-portrait-Android)：历史 Android 客户端。`main` 1.3.0 是**最后一个版本**，基于 CameraX，连接本服务后获得云端素材库、家庭、回收站、打印等功能，两者详细对比见 [Android 客户端版本比较](https://github.com/Dimerry/ar-portrait-Android#客户端版本比较)。；`offline` 1.3.0 起只做有限维护，是纯本地版本，不依赖也不能连接本服务。
 
-> **Android 客户端状态（2026-12）**：`ar-portrait-Android` 主线已收尾，后续与 ar-portrait 配合使用请选 [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)。两者详细对比见 [Android 客户端版本比较](https://github.com/Dimerry/ar-portrait-Android#客户端版本比较)。
 
-两个仓库独立开发、独立发版，代码不混放：本仓库不含 Android 客户端代码，Android 仓库也不含本服务端与 Web 前端；Web 前端只在 `web/`，不是 Android 项目的一部分。
+各仓库独立开发、独立发版，代码不混放：本仓库不含 Android 客户端代码，Android 仓库也不含本服务端与 Web 前端；Web 前端只在 `web/`，不是 Android 项目的一部分。
 
 ---
 
