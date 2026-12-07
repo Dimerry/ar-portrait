@@ -995,22 +995,39 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
                                     on:click=move |_| member_mgmt.set(true)>"成员照片管理"</button>
                             </Show>
                             <div class="sort-wrap">
-                                <button class="btn" title="排序"
-                                    on:click=move |_| sort_open.update(|v| *v = !*v)>"⇅"</button>
+                                <button class="btn sort-trigger" title="排序方式"
+                                    on:click=move |_| sort_open.update(|v| *v = !*v)>
+                                    <span class="sort-glyph">"⇅"</span>
+                                    <span>{move || format!("{} {}", if ctx.sort_taken.get() { "拍摄时间" } else { "添加时间" },
+                                        if ctx.sort_desc.get() { "↓" } else { "↑" })}</span>
+                                    <span class="sort-caret">"▾"</span>
+                                </button>
                                 <Show when=move || sort_open.get()>
+                                    <div class="sort-backdrop" on:click=move |_| sort_open.set(false)></div>
                                     <div class="sort-pop">
-                                        <div class="sort-row">
-                                            <button class="sort-label" on:click=move |_| set_sort(true, true)>"拍摄时间"</button>
-                                            <button class="sort-arrow" class:active=move || ctx.sort_taken.get() && !ctx.sort_desc.get()
+                                        <div class="sort-head">"排序方式"</div>
+                                        <div class="sort-row" class:active=move || ctx.sort_taken.get()>
+                                            <button class="sort-label" on:click=move |_| {
+                                                let d = if ctx.sort_taken.get() { ctx.sort_desc.get() } else { true };
+                                                set_sort(true, d)
+                                            }>"拍摄时间"</button>
+                                            <button class="sort-arrow" title="升序" aria-label="拍摄时间升序"
+                                                class:active=move || ctx.sort_taken.get() && !ctx.sort_desc.get()
                                                 on:click=move |_| set_sort(true, false)>"↑"</button>
-                                            <button class="sort-arrow" class:active=move || ctx.sort_taken.get() && ctx.sort_desc.get()
+                                            <button class="sort-arrow" title="降序" aria-label="拍摄时间降序"
+                                                class:active=move || ctx.sort_taken.get() && ctx.sort_desc.get()
                                                 on:click=move |_| set_sort(true, true)>"↓"</button>
                                         </div>
-                                        <div class="sort-row">
-                                            <button class="sort-label" on:click=move |_| set_sort(false, true)>"添加时间"</button>
-                                            <button class="sort-arrow" class:active=move || !ctx.sort_taken.get() && !ctx.sort_desc.get()
+                                        <div class="sort-row" class:active=move || !ctx.sort_taken.get()>
+                                            <button class="sort-label" on:click=move |_| {
+                                                let d = if !ctx.sort_taken.get() { ctx.sort_desc.get() } else { true };
+                                                set_sort(false, d)
+                                            }>"添加时间"</button>
+                                            <button class="sort-arrow" title="升序" aria-label="添加时间升序"
+                                                class:active=move || !ctx.sort_taken.get() && !ctx.sort_desc.get()
                                                 on:click=move |_| set_sort(false, false)>"↑"</button>
-                                            <button class="sort-arrow" class:active=move || !ctx.sort_taken.get() && ctx.sort_desc.get()
+                                            <button class="sort-arrow" title="降序" aria-label="添加时间降序"
+                                                class:active=move || !ctx.sort_taken.get() && ctx.sort_desc.get()
                                                 on:click=move |_| set_sort(false, true)>"↓"</button>
                                         </div>
                                     </div>

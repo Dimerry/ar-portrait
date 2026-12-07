@@ -277,6 +277,13 @@ fn title_from_taken_at(s: &str) -> Option<String> {
         .map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string())
 }
 
+/// EXIF 的墙上时间没有时区；本部署按东八区解释，保留原数字供排序/显示。
+fn taken_at_from_exif_title(s: &str) -> Option<String> {
+    if s.len() != 19 { return None; }
+    chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").ok()?;
+    Some(format!("{}T{}+08:00", &s[..10], &s[11..]))
+}
+
 pub async fn create(
     State(st): State<AppState>,
     user: AuthUser,
@@ -342,9 +349,11 @@ pub async fn create(
     if note.chars().count() > 2000 {
         return Err(ApiError::BadRequest("备注最多 2000 字".into()));
     }
-    let taken_at = req.taken_at.clone().unwrap_or_else(|| ts.clone());
-    if chrono::DateTime::parse_from_rfc3339(&taken_at).is_err() {
-        return Err(ApiError::BadRequest("拍摄时间格式不合法".into()));
+    let req_taken_at = req.taken_at.clone();
+    if let Some(v) = req_taken_at.as_deref() {
+        if chrono::DateTime::parse_from_rfc3339(v).is_err() {
+            return Err(ApiError::BadRequest("拍摄时间格式不合法".into()));
+        }
     }
     let target_name = req
         .target_name
@@ -381,8 +390,15 @@ pub async fn create(
     // 所以客户端要先把拍摄时间读出来）；最后才退回上传时间。
     // APK 与 Web 都只负责上报时间，命名完全由服务端生成，规则只有一份。
     let exif_title = exif_created_title(&image_path).await;
+    // 排序用的 taken_at 必须优先用 EXIF 拍摄时间；Web 上传的 file.lastModified
+    // 是文件修改/上传时间，拿它排序会把同一天拍的照片全排到上传顺序上。
+    let taken_at = exif_title
+        .as_deref()
+        .and_then(taken_at_from_exif_title)
+        .or(req_taken_at.clone())
+        .unwrap_or_else(|| ts.clone());
     let fallback_title = exif_title
-        .or_else(|| req.taken_at.as_deref().and_then(title_from_taken_at))
+        .or_else(|| req_taken_at.as_deref().and_then(title_from_taken_at))
         .unwrap_or_else(|| ts[..19].replace('T', " "));
     let title = req
         .title

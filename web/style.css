@@ -1255,23 +1255,38 @@ input[type="password"]:focus, input[type="search"]:focus {
 .scan-buffer { color: #fcd34d; font-size: 11.5px; line-height: 1.4; }
 
 
-/* 相册排序下拉：两行选项，每行 ↑ / ↓，当前方向蓝色 */
-.sort-wrap { position: relative; display: inline-block; }
-.sort-pop {
-  position: absolute; right: 0; top: calc(100% + 6px); z-index: 30;
-  min-width: 190px; padding: 6px; border-radius: 10px;
-  background: #fff; border: 1px solid #e2e5ec;
-  box-shadow: 0 10px 30px rgba(15, 23, 42, .16);
+/* 相册排序：一个触发按钮 + 两行字段，箭头表示方向 */
+.sort-wrap { position: relative; display: inline-flex; }
+.sort-trigger { display: inline-flex; align-items: center; gap: 6px; }
+.sort-glyph { font-size: 15px; line-height: 1; color: #475569; }
+.sort-caret { font-size: 10px; color: #94a3b8; }
+.sort-backdrop {
+  position: fixed; inset: 0; z-index: 29; background: transparent;
 }
-.sort-row { display: flex; align-items: center; gap: 4px; padding: 2px 4px; }
+.sort-pop {
+  position: absolute; right: 0; top: calc(100% + 8px); z-index: 30;
+  width: 210px; padding: 8px; border-radius: 12px;
+  background: #fff; border: 1px solid #e2e5ec;
+  box-shadow: 0 14px 36px rgba(15, 23, 42, .18);
+}
+.sort-head {
+  padding: 4px 8px 7px; font-size: 11px; color: #94a3b8;
+  letter-spacing: .04em;
+}
+.sort-row {
+  display: flex; align-items: center; gap: 2px;
+  padding: 2px; border-radius: 8px;
+}
+.sort-row.active { background: #eff6ff; }
 .sort-label {
   flex: 1; text-align: left; border: 0; background: transparent;
-  color: #111827; font-size: 13px; padding: 7px 6px; cursor: pointer; border-radius: 6px;
+  color: #1f2937; font-size: 13px; padding: 8px; cursor: pointer; border-radius: 6px;
 }
-.sort-label:hover { background: #f3f4f6; }
+.sort-label:hover { background: #f8fafc; }
+.sort-row.active .sort-label { color: #1d4ed8; font-weight: 600; }
 .sort-arrow {
-  width: 30px; height: 30px; border: 0; border-radius: 6px; background: transparent;
-  color: #9aa0a6; font-size: 18px; line-height: 1; cursor: pointer;
+  width: 30px; height: 30px; border: 0; border-radius: 7px; background: transparent;
+  color: #b0b7c3; font-size: 17px; line-height: 1; cursor: pointer;
 }
-.sort-arrow:hover { background: #f3f4f6; }
-.sort-arrow.active { color: #2f80ed; font-weight: 700; }
+.sort-arrow:hover { background: #e8efff; color: #475569; }
+.sort-arrow.active { color: #2f80ed; font-weight: 700; background: #dbeafe; }
