@@ -1,4 +1,4 @@
-/* 网页版扫描：TraceAR 图像跟踪 + 单应矩阵直接贴视频。
+/* 网页版扫描：TraceAR 图像跟踪 + 单应矩阵直接贴视频（最多 6 个目标同时播放）。
  *
  * 不再用 3D 相机投影，避免“相机 cover 裁切”和“3D 投影”两套坐标
  * 对不上：TraceAR 的 update 事件直接给 marker px -> 处理帧 px 的 homography，
@@ -100,14 +100,13 @@
 
   // 屏幕空间四角平滑：静止时低通，移动时快速跟随；单角离群只允许小步进，
   // 避免透视噪声把某一个角单独甩出去。平滑后再反解 homography 给 CSS。
-  function smoothQuad(raw, idx) {
-    if (!state) return raw;
-    if (!state.smooth || state.quadIndex !== idx) {
-      state.smooth = raw.slice();
-      state.quadIndex = idx;
-      return state.smooth;
+  function smoothQuad(raw, slot) {
+    if (!state || !slot) return raw;
+    if (!slot.smooth) {
+      slot.smooth = raw.slice();
+      return slot.smooth;
     }
-    var prev = state.smooth;
+    var prev = slot.smooth;
     var diag = Math.hypot(raw[4] - raw[0], raw[5] - raw[1]) || 1;
     var ds = [], med;
     for (var i = 0; i < 4; i++) {
@@ -128,13 +127,13 @@
       out.push(prev[k * 2] + dx * a, prev[k * 2 + 1] + dy * a);
     }
     if (!isConvex(out)) return prev;
-    state.smooth = out;
+    slot.smooth = out;
     return out;
   }
 
   // H: marker px -> process frame px（row-major 3x3）；再合成“process -> 屏幕 cover”。
-  function applyOverlayQuad(e) {
-    if (!state || !state.ov || !e || !e.homography) return;
+  function applyOverlayQuad(e, slot) {
+    if (!state || !slot || !slot.ov || !e || !e.homography) return;
     var H = e.homography;
     var pw = e.processWidth || 0, ph = e.processHeight || 0;
     var box = state.container;
@@ -153,7 +152,7 @@
       var p = applyH(H, corners[i][0], corners[i][1]);
       raw.push(p[0] * s + dx, p[1] * s + dy);
     }
-    var quad = smoothQuad(raw, e.index);
+    var quad = smoothQuad(raw, slot);
     var Hs = solveHomography([0, 0, mw, 0, mw, mh, 0, mh], quad);
     if (!Hs) Hs = H;
 
@@ -161,7 +160,7 @@
     var h10 = Hs[3], h11 = Hs[4], h12 = Hs[5];
     var h20 = Hs[6], h21 = Hs[7], h22 = Hs[8];
 
-    var ov = state.ov;
+    var ov = slot.ov;
     ov.style.width = mw + 'px';
     ov.style.height = mh + 'px';
     ov.style.transform = 'matrix3d(' +
@@ -172,12 +171,45 @@
     ov.style.display = 'block';
   }
 
+  function ensureSlot(index) {
+    if (!state) return null;
+    if (state.slots[index]) return state.slots[index];
+    var c = state.compiled[index];
+    if (!c) return null;
+    var ov = document.createElement('video');
+    ov.loop = true;
+    ov.muted = scanMuted;
+    ov.playsInline = true;
+    ov.setAttribute('playsinline', '');
+    ov.preload = 'auto';
+    ov.style.cssText = 'position:absolute;left:0;top:0;display:none;transform-origin:0 0;' +
+      'object-fit:cover;pointer-events:none;z-index:2;background:#000';
+    ov.dataset.targetId = c.target.id;
+    ov.src = c.target.videoUrl;
+    state.container.appendChild(ov);
+    var slot = { ov: ov, target: c.target, smooth: null };
+    state.slots[index] = slot;
+    return slot;
+  }
+
+  function syncStatus() {
+    if (!state) return;
+    var n = state.lockedCount;
+    setArStatus(n > 0 ? 'TraceAR · 已锁定 ' + n + ' 个目标' : 'TraceAR · 搜索中');
+    if (n === 0) setStatus('将画面对准作品…');
+  }
+
   function stop() {
     var s = state;
     state = null;
     if (!s) return;
     if (s.resizeHandler) window.removeEventListener('resize', s.resizeHandler);
-    try { if (s.ov) { s.ov.pause(); s.ov.removeAttribute('src'); s.ov.load(); s.ov.remove(); } } catch (e) {}
+    if (s.slots) {
+      Object.keys(s.slots).forEach(function (k) {
+        var ov = s.slots[k] && s.slots[k].ov;
+        try { if (ov) { ov.pause(); ov.removeAttribute('src'); ov.load(); ov.remove(); } } catch (e) {}
+      });
+    }
     try { if (s.tracker) s.tracker.dispose(); } catch (e) {}
     setArStatus('');
     setBuffer('');
@@ -194,10 +226,10 @@
     if (camera) camera.style.display = 'none';
     var s = {
       container: container, raw: raw, compiled: [],
-      tracker: null, ov: null, active: -1, locked: false, disposed: false,
-      smooth: null, quadIndex: -1
+      tracker: null, slots: null, locked: false, disposed: false, lockedCount: 0
     };
     state = s;
+    s.slots = {};
     setErr(''); setBuffer('');
     var info = document.querySelector('.scan-ai-info');
     if (info) info.textContent = 'TraceAR 图像跟踪';
@@ -232,7 +264,7 @@
         container: container,
         targets: compiled.map(function (c) { return c.data; }),
         targetWidthsMeters: compiled.map(function () { return 1; }),
-        maxTracked: 1,
+        maxTracked: 6,
         lostAfterMisses: 12,
         videoConstraints: {
           facingMode: { ideal: 'environment' },
@@ -246,52 +278,46 @@
       if (state !== s) { tracker.dispose(); return; }
       s.tracker = tracker;
 
-      var ov = document.createElement('video');
-      ov.loop = true;
-      ov.muted = scanMuted;
-      ov.playsInline = true;
-      ov.setAttribute('playsinline', '');
-      ov.preload = 'auto';
-      ov.style.cssText = 'position:absolute;left:0;top:0;display:none;transform-origin:0 0;' +
-        'object-fit:cover;pointer-events:none;z-index:2;background:#000';
-      container.appendChild(ov);
-      s.ov = ov;
-
       tracker.on('targetFound', function (e) {
         if (state !== s) return;
         var c = compiled[e.index];
         if (!c) return;
-        s.active = e.index; s.locked = true;
-        if (s.quadIndex !== e.index) { s.smooth = null; s.quadIndex = -1; }
-        setStatus(c.target.title || '已识别');
-        setArStatus('TraceAR · 已锁定');
+        var slot = ensureSlot(e.index);
+        if (!slot) return;
+        if (!slot.found) {
+          slot.found = true;
+          s.lockedCount++;
+        }
+        s.locked = true;
         setErr('');
-        if (ov.dataset.targetId !== c.target.id) {
-          ov.dataset.targetId = c.target.id;
-          ov.src = c.target.videoUrl;
-          ov.muted = scanMuted;
+        setStatus(c.target.title || '已识别');
+        syncStatus();
+        var ov = slot.ov;
+        if (ov.paused) {
           var p = ov.play();
           if (p && p.catch) p.catch(function () { ov.muted = true; ov.play().catch(function () {}); });
-        } else {
-          ov.play().catch(function () {});
         }
-        // 第一帧可能还没 update，先把尺寸设成目标标记尺寸。
-        ov.style.width = c.data ? '512px' : ov.style.width;
       });
       tracker.on('targetLost', function (e) {
         if (state !== s) return;
-        if (s.active !== e.index) return;
-        s.active = -1; s.locked = false;
-        s.smooth = null; s.quadIndex = -1;
-        try { ov.pause(); } catch (err) {}
-        ov.style.display = 'none';
-        setStatus('将画面对准作品…');
-        setArStatus('TraceAR · 目标丢失');
+        var slot = s.slots[e.index];
+        if (!slot) return;
+        if (slot.found) {
+          slot.found = false;
+          s.lockedCount = Math.max(0, s.lockedCount - 1);
+        }
+        slot.smooth = null;
+        s.locked = s.lockedCount > 0;
+        try { slot.ov.pause(); } catch (err) {}
+        slot.ov.style.display = 'none';
+        if (s.lockedCount === 0) setStatus('将画面对准作品…');
+        syncStatus();
       });
       tracker.on('update', function (e) {
         if (state !== s) return;
-        if (s.active < 0 || e.index !== s.active) return;
-        applyOverlayQuad(e);
+        var slot = s.slots[e.index] || ensureSlot(e.index);
+        if (!slot || !slot.found) return;
+        applyOverlayQuad(e, slot);
       });
       tracker.on('error', function (e) {
         if (state !== s) return;
@@ -337,18 +363,26 @@
 
   window.ARScanSetMuted = function (muted) {
     scanMuted = !!muted;
-    if (state && state.ov) {
-      state.ov.muted = scanMuted;
-      if (scanMuted) state.ov.setAttribute('muted', '');
-      else state.ov.removeAttribute('muted');
-      if (!scanMuted) { try { state.ov.play(); } catch (e) {} }
+    if (state && state.slots) {
+      Object.keys(state.slots).forEach(function (k) {
+        var ov = state.slots[k] && state.slots[k].ov;
+        if (!ov) return;
+        ov.muted = scanMuted;
+        if (scanMuted) ov.setAttribute('muted', '');
+        else ov.removeAttribute('muted');
+        if (!scanMuted) { try { ov.play(); } catch (e) {} }
+      });
     }
   };
 
   window.ARScanStop = stop;
-  window.ARScanLocked = function () { return !!(state && state.locked); };
+  window.ARScanLocked = function () { return !!(state && state.lockedCount > 0); };
   window.ARScanHasTargets = function () { return !!(state && state.compiled && state.compiled.length); };
   window.addEventListener('pointerdown', function () {
-    if (state && state.ov) state.ov.play().catch(function () {});
+    if (!state || !state.slots) return;
+    Object.keys(state.slots).forEach(function (k) {
+      var ov = state.slots[k] && state.slots[k].ov;
+      if (ov && ov.style.display !== 'none') ov.play().catch(function () {});
+    });
   }, { passive: true });
 })();
