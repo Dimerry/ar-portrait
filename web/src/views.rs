@@ -2508,7 +2508,7 @@ fn ShareBox(ctx: Ctx) -> impl IntoView {
 
 /* ---------------- 成员照片管理 ---------------- */
 
-/// 管理员专用：列出其他成员的作品，不计入管理员自己的相册/目标库。
+/// 管理员专用：按成员分组展示其他成员的照片缩略图；点击进入作品详情。
 #[component]
 fn MemberPhotosManage(ctx: Ctx, open: RwSignal<bool>) -> impl IntoView {
     let rows = RwSignal::new(Vec::<Item>::new());
@@ -2520,7 +2520,7 @@ fn MemberPhotosManage(ctx: Ctx, open: RwSignal<bool>) -> impl IntoView {
         loading.set(true);
         err.set(String::new());
         spawn_local(async move {
-            match api::get::<ListResp>("/api/v1/items?scope=members&page=1&pageSize=100").await {
+            match api::get::<ListResp>("/api/v1/items?scope=members&page=1&pageSize=1000").await {
                 Ok(r) => rows.set(r.items),
                 Err(e) => { err.set(e.to_string()); loading.set(false); return; }
             }
@@ -2532,18 +2532,6 @@ fn MemberPhotosManage(ctx: Ctx, open: RwSignal<bool>) -> impl IntoView {
     };
     reload();
 
-    let remove = move |id: String| {
-        if !window().confirm_with_message("将该成员的照片移入回收站？").unwrap_or(false) {
-            return;
-        }
-        spawn_local(async move {
-            match api::delete::<serde_json::Value>(&format!("/api/v1/items/{id}")).await {
-                Ok(_) => { toast(ctx, "已移入回收站"); reload(); }
-                Err(e) => fail(ctx, e),
-            }
-        });
-    };
-
     view! {
         <div class="overlay" on:click=move |_| open.set(false)>
             <div class="panel wide" on:click=|ev: leptos::ev::MouseEvent| ev.stop_propagation()>
@@ -2554,7 +2542,7 @@ fn MemberPhotosManage(ctx: Ctx, open: RwSignal<bool>) -> impl IntoView {
                 <div class="panel-body">
                     <div class="row" style="justify-content:space-between;align-items:center;gap:10px;">
                         <p class="muted small" style="margin:0;">
-                            "这里只列其他成员的照片，不计入管理员作品，也不会同步到安卓目标库。"
+                            "按成员分组；点击缩略图打开作品详情。这里不计入管理员作品，也不会同步到安卓目标库。"
                         </p>
                         <button class="btn" on:click=move |_| reload()>"刷新"</button>
                     </div>
@@ -2563,33 +2551,43 @@ fn MemberPhotosManage(ctx: Ctx, open: RwSignal<bool>) -> impl IntoView {
                     <Show when=move || !loading.get() && err.get().is_empty() && rows.get().is_empty()>
                         <div class="empty" style="padding:28px 12px;">"暂无成员照片"</div>
                     </Show>
-                    <div class="share-list">
-                        {move || {
-                            let owners = users.get();
-                            rows.get().into_iter().map(|it| {
-                                let id = it.id.clone();
-                                let title = it.display_title();
-                                let date = fmt_date(&it.created_at);
-                                let owner = owners.iter().find(|u| u.id == it.owner_id)
-                                    .map(|u| if u.display_name.trim().is_empty() { u.username.clone() } else { u.display_name.clone() })
-                                    .unwrap_or_else(|| it.owner_id.chars().take(8).collect());
-                                let img = format!("/f/{}?w=320", enc(&it.image_name));
-                                let has_video = it.video_name.as_deref().map(|v| !v.is_empty()).unwrap_or(false);
-                                view! {
-                                    <div class="list-row">
-                                        <img src=img loading="lazy" style="width:64px;height:64px;object-fit:cover;border-radius:8px;" alt=""/>
-                                        <div class="grow">
-                                            <b>{title}</b>
-                                            <small class="muted small">
-                                                {format!("{} · {} · {}", owner, date, if has_video { "动态" } else { "照片" })}
-                                            </small>
-                                        </div>
-                                        <button class="btn danger" on:click=move |_| remove(id.clone())>"移入回收站"</button>
-                                    </div>
-                                }
-                            }).collect_view()
-                        }}
-                    </div>
+                    {move || {
+                        let owners = users.get();
+                        let mut groups: std::collections::BTreeMap<String, Vec<Item>> =
+                            std::collections::BTreeMap::new();
+                        for it in rows.get() {
+                            groups.entry(it.owner_id.clone()).or_default().push(it);
+                        }
+                        groups.into_iter().map(|(owner_id, items)| {
+                            let name = owners.iter().find(|u| u.id == owner_id)
+                                .map(|u| if u.display_name.trim().is_empty() { u.username.clone() } else { u.display_name.clone() })
+                                .unwrap_or_else(|| owner_id.chars().take(8).collect());
+                            let count = items.len();
+                            view! {
+                                <div class="sub-title" style="margin-top:16px;">
+                                    {format!("{} · {} 张", name, count)}
+                                </div>
+                                <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px;">
+                                    {items.into_iter().map(|it| {
+                                        let item = it.clone();
+                                        let title = it.display_title();
+                                        let src = format!("/f/{}?w=320", enc(&it.image_name));
+                                        view! {
+                                            <button type="button" title=title
+                                                style="padding:0;border:1px solid #e6e8ee;border-radius:8px;overflow:hidden;background:#0b0d10;cursor:pointer;aspect-ratio:1;"
+                                                on:click=move |_| {
+                                                    ctx.detail.set(Some(item.clone()));
+                                                    open.set(false);
+                                                }>
+                                                <img src=src alt="" loading="lazy"
+                                                    style="width:100%;height:100%;object-fit:cover;display:block;"/>
+                                            </button>
+                                        }
+                                    }).collect_view()}
+                                </div>
+                            }
+                        }).collect_view()
+                    }}
                 </div>
             </div>
         </div>
