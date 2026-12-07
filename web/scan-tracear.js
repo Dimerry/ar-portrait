@@ -186,11 +186,21 @@
     ov.setAttribute('playsinline', '');
     ov.preload = 'auto';
     ov.style.cssText = 'position:absolute;left:0;top:0;display:none;transform-origin:0 0;' +
-      'object-fit:cover;pointer-events:none;z-index:2;background:#000';
+      'object-fit:cover;pointer-events:none;z-index:2;background:transparent';
     ov.dataset.targetId = c.target.id;
     ov.src = c.target.videoUrl;
     state.container.appendChild(ov);
-    var slot = { ov: ov, target: c.target, smooth: null };
+    var slot = { ov: ov, target: c.target, smooth: null, aspect: c.aspect || 1 };
+    var fit = function () {
+      var vw = ov.videoWidth || 0, vh = ov.videoHeight || 0;
+      if (!(vw > 0) || !(vh > 0) || !(slot.aspect > 0)) return;
+      var videoAspect = vw / vh;
+      // 目标图和视频比例差异大时不要横向裁掉大半，改为完整显示并留透明边。
+      ov.style.objectFit = (videoAspect / slot.aspect > 1.25 || slot.aspect / videoAspect > 1.25)
+        ? 'contain' : 'cover';
+    };
+    ov.addEventListener('loadedmetadata', fit);
+    fit();
     state.slots[index] = slot;
     return slot;
   }
