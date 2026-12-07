@@ -30,6 +30,19 @@ pub struct Item {
     pub created_at: String,
     pub updated_at: String,
     pub deleted_at: Option<String>,
+    /// 以下权限只由单条详情接口填充；列表不填，避免每行都查一次家庭角色。
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub can_edit: Option<bool>,
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub can_print: Option<bool>,
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub can_share: Option<bool>,
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub can_delete: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -173,21 +186,23 @@ pub async fn list(
 }
 
 async fn fetch_owned(st: &AppState, user: &AuthUser, id: &str) -> ApiResult<Item> {
-    let item: Item = sqlx::query_as(&format!("SELECT {COLS} FROM items WHERE id = ?"))
+    let mut item: Item = sqlx::query_as(&format!("SELECT {COLS} FROM items WHERE id = ?"))
         .bind(id)
         .fetch_optional(&st.pool)
         .await?
         .ok_or_else(|| ApiError::NotFound("记录不存在".into()))?;
 
     let is_owner = item.owner_id == user.id;
+    let is_admin = user.is_admin();
     // 回收站内容是 owner 的私有预览；家庭成员即使还在家庭里也不能读已删除作品。
-    if item.deleted_at.is_some() && !is_owner && !user.is_admin() {
+    if item.deleted_at.is_some() && !is_owner && !is_admin {
         return Err(ApiError::NotFound("记录不存在".into()));
     }
-    if !is_owner && !user.is_admin() {
-        // 家庭成员可读，但不可改
-        let shared: Option<i64> = if let Some(fid) = item.family_id.as_deref() {
-            sqlx::query_scalar("SELECT 1 FROM family_members WHERE family_id = ? AND user_id = ?")
+    let mut family_editor = false;
+    if !is_owner && !is_admin {
+        // 家庭成员可读；角色决定能编辑/打印，还是只读。
+        let role: Option<String> = if let Some(fid) = item.family_id.as_deref() {
+            sqlx::query_scalar("SELECT role FROM family_members WHERE family_id = ? AND user_id = ?")
                 .bind(fid)
                 .bind(&user.id)
                 .fetch_optional(&st.pool)
@@ -195,10 +210,19 @@ async fn fetch_owned(st: &AppState, user: &AuthUser, id: &str) -> ApiResult<Item
         } else {
             None
         };
-        if shared.is_none() {
+        let Some(role) = role else {
             return Err(ApiError::Forbidden);
-        }
+        };
+        family_editor = matches!(role.as_str(), "owner" | "editor");
     }
+
+    let active = item.deleted_at.is_none();
+    let can_write = is_owner || is_admin || family_editor;
+    item.can_edit = Some(active && can_write);
+    item.can_print = Some(active && can_write);
+    item.can_share = Some(active && (is_owner || is_admin));
+    // 删除即“移入回收站”；已删除时同一个标志在详情里表示“可恢复”。
+    item.can_delete = Some(is_owner || is_admin);
     Ok(item)
 }
 
@@ -791,14 +815,14 @@ pub async fn stats(State(st): State<AppState>, user: AuthUser) -> ApiResult<Json
     }))
 }
 
-/// 清空回收站：永久删除当前用户可见的软删除作品（管理员为全部）
+/// 清空回收站：永久删除当前用户自己的软删除作品（管理员也只清自己的）。
 ///
 /// 只允许「清空」而不提供单条彻底删除入口，避免误点；前端会二次确认。
 /// 关联数据的处理：
-/// - 打印任务引用了作品（`item_id NOT NULL`），先删拼版引用，再删以该作品为主体的任务；
+/// - 以该作品为主体的打印任务整体取消/删除；拼版任务里只移除该作品并重算 transforms；
 /// - 转码/探测作业置为 canceled，避免删除后 worker 继续生成残留文件；
 /// - 分享、家庭相册由 `items` 的 ON DELETE CASCADE 清理；
-/// - 最后尽力删除媒体原文件、缩略图与目标图缓存；仍被其他作品引用的文件会跳过。
+/// - 最后尽力删除媒体原文件、缩略图、目标图与 tracear 缓存；仍被其他作品引用的文件会跳过。
 pub async fn empty_trash(
     State(st): State<AppState>,
     user: AuthUser,
@@ -818,7 +842,7 @@ pub async fn empty_trash(
 
     let sql = "SELECT id, image_name, video_name, target_name, original_image_name, original_video_name \
                FROM items WHERE deleted_at IS NOT NULL AND owner_id = ?";
-    let mut q = sqlx::query_as::<_, TrashedItem>(sql).bind(&user.id);
+    let q = sqlx::query_as::<_, TrashedItem>(sql).bind(&user.id);
     let rows = q.fetch_all(&st.pool).await?;
     if rows.is_empty() {
         return Ok(Json(json!({ "removed": 0, "freedBytes": 0 })));
@@ -826,6 +850,81 @@ pub async fn empty_trash(
 
     let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
     let marks = vec!["?"; ids.len()].join(",");
+    let deleted: std::collections::HashSet<String> = ids.iter().cloned().collect();
+
+    // 以被删作品为主体的打印任务：先撤掉已送出的 CUPS 作业，避免删行后失去跟踪。
+    #[derive(sqlx::FromRow)]
+    struct AffectedJob {
+        status: String,
+        cups_job: Option<String>,
+    }
+    let job_sql = format!("SELECT status, cups_job FROM print_jobs WHERE item_id IN ({marks})");
+    let mut jq = sqlx::query_as::<_, AffectedJob>(&job_sql);
+    for id in &ids {
+        jq = jq.bind(id);
+    }
+    for job in jq.fetch_all(&st.pool).await? {
+        if matches!(job.status.as_str(), "submitted" | "printing") {
+            if let Some(cups) = job.cups_job.as_deref().filter(|s| !s.trim().is_empty()) {
+                crate::routes::print::cancel_cups(cups).await;
+            }
+        }
+    }
+
+    // 拼版/证件照任务可能同时引用多张作品。删掉其中一张后，transforms 按
+    // 旧下标截断会让后面的照片套到前一张的微调，必须按剩余 ord 重算。
+    #[derive(sqlx::FromRow)]
+    struct SharedJob {
+        id: String,
+        item_id: Option<String>,
+        transforms: Option<String>,
+    }
+    let shared_sql = format!(
+        "SELECT DISTINCT j.id, j.item_id, j.transforms \
+         FROM print_jobs j JOIN print_sheet_items si ON si.job_id = j.id \
+         WHERE si.item_id IN ({marks})"
+    );
+    let mut sq = sqlx::query_as::<_, SharedJob>(&shared_sql);
+    for id in &ids {
+        sq = sq.bind(id);
+    }
+    let mut sheet_fixes: Vec<(String, String)> = Vec::new();
+    for job in sq.fetch_all(&st.pool).await? {
+        if job
+            .item_id
+            .as_deref()
+            .map(|id| deleted.contains(id))
+            .unwrap_or(false)
+        {
+            // 整个任务会随主体作品一起删除。
+            continue;
+        }
+        let order: Vec<String> =
+            sqlx::query_scalar("SELECT item_id FROM print_sheet_items WHERE job_id = ? ORDER BY ord")
+                .bind(&job.id)
+                .fetch_all(&st.pool)
+                .await?;
+        let mut ts: Vec<crate::routes::marker::PhotoTransform> = job
+            .transforms
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
+        ts.resize_with(order.len(), || crate::routes::marker::PhotoTransform {
+            rotate: None,
+            scale: 1.0,
+            x: 0.0,
+            y: 0.0,
+        });
+        let kept: Vec<crate::routes::marker::PhotoTransform> = order
+            .into_iter()
+            .zip(ts)
+            .filter(|(id, _)| !deleted.contains(id))
+            .map(|(_, t)| t)
+            .collect();
+        if let Ok(s) = serde_json::to_string(&kept) {
+            sheet_fixes.push((job.id, s));
+        }
+    }
 
     let mut tx = st.pool.begin().await?;
 
@@ -854,6 +953,15 @@ pub async fn empty_trash(
         pq = pq.bind(id);
     }
     pq.execute(&mut *tx).await?;
+
+    for (job_id, transforms) in &sheet_fixes {
+        sqlx::query("UPDATE print_jobs SET transforms = ?, updated_at = ? WHERE id = ?")
+            .bind(transforms)
+            .bind(now())
+            .bind(job_id)
+            .execute(&mut *tx)
+            .await?;
+    }
 
     let items_sql = format!("DELETE FROM items WHERE id IN ({marks})");
     let mut iq = sqlx::query(&items_sql);
@@ -902,6 +1010,7 @@ pub async fn empty_trash(
     let item_ids = ids.clone();
     let media_dir = st.cfg.media_dir();
     let derived_dir = crate::routes::marker::derived_dir(&st);
+    let tracear_dir = st.cfg.data_dir.join("derived").join("tracear");
     let (freed, failed) = tokio::task::spawn_blocking(move || {
         let mut freed = 0u64;
         let mut failed = 0u64;
@@ -934,6 +1043,23 @@ pub async fn empty_trash(
         // 目标图缓存：derived/marker-<itemId>-<paper>-<dpi>-<h>.png
         if let Ok(rd) = std::fs::read_dir(&derived_dir) {
             let prefixes: Vec<String> = item_ids.iter().map(|id| format!("marker-{id}-")).collect();
+            for entry in rd.flatten() {
+                let fname = entry.file_name().to_string_lossy().to_string();
+                if prefixes.iter().any(|p| fname.starts_with(p)) {
+                    if let Ok(md) = entry.metadata() {
+                        if std::fs::remove_file(entry.path()).is_ok() {
+                            freed += md.len();
+                        } else {
+                            failed += 1;
+                        }
+                    }
+                }
+            }
+        }
+        // TraceAR 目标图缓存：derived/tracear/tracear-<itemId>-*.tracear
+        if let Ok(rd) = std::fs::read_dir(&tracear_dir) {
+            let prefixes: Vec<String> =
+                item_ids.iter().map(|id| format!("tracear-{id}-")).collect();
             for entry in rd.flatten() {
                 let fname = entry.file_name().to_string_lossy().to_string();
                 if prefixes.iter().any(|p| fname.starts_with(p)) {

@@ -158,6 +158,12 @@ pub async fn list_all(
         .bind(&user.id)
         .fetch_all(&st.pool)
         .await?;
+    let total: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM share_links s WHERE (?1 = 1 OR s.created_by = ?2)")
+            .bind(if user.is_admin() { 1 } else { 0 })
+            .bind(&user.id)
+            .fetch_one(&st.pool)
+            .await?;
 
     let now_s = now();
     let base = st.cfg.base_url();
@@ -183,7 +189,7 @@ pub async fn list_all(
             })
         })
         .collect();
-    Ok(Json(json!({ "shares": out })))
+    Ok(Json(json!({ "shares": out, "total": total })))
 }
 
 pub async fn revoke(

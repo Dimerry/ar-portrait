@@ -2,21 +2,27 @@
 # 用法：cp .env.example .env && docker compose up -d
 services:
   ar-portrait:
-    image: ghcr.io/dimerry/ar-portrait:${AR_VERSION:-0.2.15}
+    image: ghcr.io/dimerry/ar-portrait:${AR_VERSION:-0.2.17}
     container_name: ar-portrait
     restart: unless-stopped
     ports:
+      # HTTPS：上传证书并重启后才监听；不放映出来时宿主机访问不到 8091。
       - "${AR_PORT:-8090}:8090"
+      - "${AR_TLS_PORT:-8091}:8091"
     environment:
       AR_PORT: "8090"
+      AR_TLS_PORT: "${AR_TLS_PORT:-8091}"
       AR_DATA_DIR: "/data"
       AR_PUBLIC_URL: "${AR_PUBLIC_URL:-http://localhost:8090}"
       AR_TRUST_PROXY: "${AR_TRUST_PROXY:-false}"
       AR_PRINT_BACKEND: "${AR_PRINT_BACKEND:-cups}"
       AR_PRINTER_HOST: "${AR_PRINTER_HOST:-}"
       AR_PRINT_MEDIA_DEFAULT: "${AR_PRINT_MEDIA_DEFAULT:-4x6}"
+      AR_DB_CACHE_MB: "${AR_DB_CACHE_MB:-64}"
       RUST_LOG: "${RUST_LOG:-info}"
     volumes:
       - "${AR_DATA_HOST:-./data}:/data:rw"
-    # 数据目录属主不是 uid 10001 时，可取消下面一行注释
-    # user: "0:0"
+    # 内置 CUPS 需要 root 写 /run/cups、/var/spool/cups；bind mount 的 ./data
+    # 默认也由 dockerd 以 root 创建。只用外部 CUPS 且已 chown 10001 时，
+    # 可设 AR_RUN_AS_USER=10001:10001 降权。
+    user: "${AR_RUN_AS_USER:-0:0}"

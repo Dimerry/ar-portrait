@@ -16,6 +16,7 @@ use axum::http::HeaderMap;
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio_util::io::ReaderStream;
 
 use crate::auth::{self, AuthUser};
 use crate::error::{ApiError, ApiResult};
@@ -657,15 +658,19 @@ pub async fn backup_download(
         return Err(ApiError::BadRequest("非法的备份文件名".into()));
     }
     let path = st.cfg.data_dir.join("backups").join(&name);
-    let bytes = tokio::fs::read(&path)
+    // 流式输出：备份可能远大于内存，不能先 read 成 Vec 再回包。
+    let file = tokio::fs::File::open(&path)
         .await
         .map_err(|_| ApiError::NotFound("备份文件不存在".into()))?;
+    let len = file.metadata().await.map(|m| m.len()).unwrap_or(0);
+    let stream = ReaderStream::new(file);
     Ok(axum::response::Response::builder()
         .header(axum::http::header::CONTENT_TYPE, "application/octet-stream")
+        .header(axum::http::header::CONTENT_LENGTH, len.to_string())
         .header(
             axum::http::header::CONTENT_DISPOSITION,
             format!("attachment; filename=\"{name}\""),
         )
-        .body(axum::body::Body::from(bytes))
+        .body(axum::body::Body::from_stream(stream))
         .unwrap_or_else(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()))
 }

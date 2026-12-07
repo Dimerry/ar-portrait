@@ -22,7 +22,7 @@ const TRACEAR_MARKER_MAX: u32 = 1024;
 /// marker 编译参数版本：长边/编译器配置变化时递增，旧缓存自动失效。
 const TRACEAR_MARKER_VERSION: &str = "v1";
 /// 单次下发给 Web 扫描的目标上限。
-const SCAN_TARGET_LIMIT: i64 = 100;
+const SCAN_TARGET_LIMIT: i64 = 200;
 
 pub async fn targets(State(st): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
     #[derive(sqlx::FromRow)]
@@ -34,6 +34,36 @@ pub async fn targets(State(st): State<AppState>, user: AuthUser) -> ApiResult<Js
     }
     // 管理员的扫描目标库只含自己的作品；成员照片由「成员照片管理」单独处理，
     // 不能作为管理员的目标同步给 Android 客户端。
+    let total: i64 = if user.is_admin() {
+        sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM items i
+               WHERE i.deleted_at IS NULL AND i.status = 'ready' AND i.image_name <> ''
+                 AND i.video_name IS NOT NULL AND i.video_name <> ''
+                 AND i.owner_id = ?"#,
+        )
+        .bind(&user.id)
+        .fetch_one(&st.pool)
+        .await
+        .map_err(ApiError::from)?
+    } else {
+        sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM items i
+               WHERE i.deleted_at IS NULL AND i.status = 'ready' AND i.image_name <> ''
+                 AND i.video_name IS NOT NULL AND i.video_name <> ''
+                 AND (
+                   i.owner_id = ?
+                   OR (i.family_id IS NOT NULL AND i.family_id IN (
+                         SELECT family_id FROM family_members WHERE user_id = ?
+                   ))
+                 )"#,
+        )
+        .bind(&user.id)
+        .bind(&user.id)
+        .fetch_one(&st.pool)
+        .await
+        .map_err(ApiError::from)?
+    };
+
     let rows: Vec<Row> = if user.is_admin() {
         sqlx::query_as(
             r#"SELECT i.id, i.title, i.image_name, i.video_name
@@ -84,7 +114,13 @@ pub async fn targets(State(st): State<AppState>, user: AuthUser) -> ApiResult<Js
             })
         })
         .collect();
-    Ok(Json(json!({ "ok": true, "targets": list })))
+    let truncated = total > list.len() as i64;
+    Ok(Json(json!({
+        "ok": true,
+        "targets": list,
+        "total": total,
+        "truncated": truncated,
+    })))
 }
 
 /// GET /api/v1/scan/marker/{item_id} —— 返回该目标的预编译 TraceAR marker。

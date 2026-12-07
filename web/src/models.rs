@@ -57,6 +57,15 @@ pub struct Item {
     pub created_at: String,
     #[serde(default)]
     pub deleted_at: Option<String>,
+    /// 详情接口返回的有效权限；列表接口缺省。
+    #[serde(default)]
+    pub can_edit: Option<bool>,
+    #[serde(default)]
+    pub can_print: Option<bool>,
+    #[serde(default)]
+    pub can_share: Option<bool>,
+    #[serde(default)]
+    pub can_delete: Option<bool>,
 }
 
 impl Item {
@@ -69,6 +78,18 @@ impl Item {
     }
     pub fn is_ready(&self) -> bool {
         self.status == "ready"
+    }
+    pub fn may_edit(&self) -> bool {
+        self.can_edit.unwrap_or(false)
+    }
+    pub fn may_print(&self) -> bool {
+        self.can_print.unwrap_or(false)
+    }
+    pub fn may_share(&self) -> bool {
+        self.can_share.unwrap_or(false)
+    }
+    pub fn may_delete(&self) -> bool {
+        self.can_delete.unwrap_or(false)
     }
 }
 
@@ -370,6 +391,8 @@ pub struct JobsResp {
     #[serde(default)]
     pub jobs: Vec<PrintJob>,
     #[serde(default)]
+    pub total: i64,
+    #[serde(default)]
     pub printer_configured: bool,
     #[serde(default)]
     pub backend: Option<String>,
@@ -485,6 +508,8 @@ pub struct ShareLinkRow {
 #[serde(rename_all = "camelCase", default)]
 pub struct ShareListResp {
     pub shares: Vec<ShareLinkRow>,
+    #[serde(default)]
+    pub total: i64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -558,6 +583,10 @@ pub struct ScanTargetsResp {
     pub ok: bool,
     #[serde(default)]
     pub targets: Vec<ScanTarget>,
+    #[serde(default)]
+    pub total: i64,
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 impl StorageResp {
@@ -602,7 +631,10 @@ impl Printer {
         }
     }
     pub fn addr(&self) -> String {
-        if self.host.contains("://") {
+        // 普通成员的列表接口会清空 host：不要拼出误导性的 ":631"。
+        if self.host.trim().is_empty() {
+            String::new()
+        } else if self.host.contains("://") {
             self.host.clone()
         } else {
             format!("{}:{}", self.host, self.port)

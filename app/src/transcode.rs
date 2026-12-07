@@ -374,20 +374,32 @@ async fn transcode_item(
     Ok(())
 }
 
-/// 只探测元信息：视频取首路视频流，图片用 ffprobe 也能读到宽高
+/// 只探测图片元信息；视频宽高由转码链路负责，probe 不再碰视频。
 async fn probe_item(st: &AppState, job_id: &str, item_id: &str) -> anyhow::Result<()> {
     let row = load_row(&st.pool, item_id).await?;
+    // 创建时入队的 probe 可能晚于「补挂视频」执行。此时作品已转入码队列，
+    // 旧 probe 绝不能把 status 从 processing 改回 ready，也不能用视频宽高
+    // 覆盖主图尺寸——直接丢弃这次探测结果。
+    if row.video_name.is_some() {
+        finish(
+            &st.pool,
+            job_id,
+            json!({ "itemId": item_id, "stale": true }),
+        )
+        .await;
+        tracing::info!(item = %item_id, job = %job_id, "丢弃过期的图片探测任务");
+        return Ok(());
+    }
+
     let media = st.cfg.media_dir();
-    let target = row
-        .video_name
-        .clone()
-        .unwrap_or_else(|| row.image_name.clone());
-    let path = media.join(&target);
+    let path = media.join(&row.image_name);
     let probe = probe_media(&path).await.unwrap_or_default();
 
+    // video_name 条件再次兜住 probe 运行期间刚补挂视频的竞态；宽高只来自主图。
     sqlx::query(
         "UPDATE items SET status='ready', width=COALESCE(?2, width), height=COALESCE(?3, height), \
-         duration_ms=COALESCE(?4, duration_ms), updated_at=?5 WHERE id=?1",
+         duration_ms=COALESCE(?4, duration_ms), updated_at=?5 \
+         WHERE id=?1 AND video_name IS NULL",
     )
     .bind(item_id)
     .bind(probe.width)
@@ -662,7 +674,7 @@ pub async fn thumbnail(st: &AppState, name: &str, width: u32) -> anyhow::Result<
         .cfg
         .tmp_dir()
         .join(format!("thumb-{}.jpg", uuid::Uuid::new_v4()));
-    let mut args: Vec<String> = vec![
+    let args: Vec<String> = vec![
         "-hide_banner".into(),
         "-loglevel".into(),
         "error".into(),

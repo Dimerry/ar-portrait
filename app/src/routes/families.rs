@@ -344,6 +344,13 @@ pub async fn items(
         .await?
         .ok_or_else(|| ApiError::NotFound("家庭不存在或无权限".into()))?;
     let _ = role;
+    let total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM family_album a JOIN items i ON i.id=a.item_id \
+         WHERE a.family_id=?1 AND i.deleted_at IS NULL",
+    )
+    .bind(&family_id)
+    .fetch_one(&st.pool)
+    .await?;
     let rows: Vec<Item> = sqlx::query_as(
         r#"SELECT i.id, i.owner_id, i.title, i.note, i.image_name, i.video_name, i.target_name,
                   i.status, i.family_id, i.taken_at, i.duration_ms, i.width, i.height,
@@ -355,7 +362,7 @@ pub async fn items(
     .bind(&family_id)
     .fetch_all(&st.pool)
     .await?;
-    Ok(Json(json!({ "items": rows, "total": rows.len() })))
+    Ok(Json(json!({ "items": rows, "total": total })))
 }
 
 #[derive(Deserialize)]

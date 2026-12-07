@@ -1615,16 +1615,19 @@ pub async fn capabilities(
     _user: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<PrinterCaps>> {
-    let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM printers WHERE id=?1")
-        .bind(&id)
-        .fetch_optional(&st.pool)
-        .await?;
-    if exists.is_none() {
+    // 纯读：只查已有队列的 PPD，不在这里 lpadmin 建队列。
+    // 普通成员打开打印预览不应触发 20s+ 的建队列副作用；建队列留给管理员
+    // 的连接/探活/派发路径。
+    let row: Option<Option<String>> =
+        sqlx::query_scalar("SELECT queue FROM printers WHERE id=?1")
+            .bind(&id)
+            .fetch_optional(&st.pool)
+            .await?;
+    let Some(explicit) = row else {
         return Err(ApiError::NotFound("打印机不存在".into()));
-    }
-    let queue = ensure_queue(&st, Some(&id))
-        .await
-        .map_err(|e| ApiError::BadRequest(format!("打印队列准备失败：{e}")))?;
+    };
+    let queue = clean_queue_name(&queue_of(&id, explicit.as_deref()))
+        .ok_or_else(|| ApiError::BadRequest("打印机队列名非法".into()))?;
     match queue_capabilities(&queue).await {
         Ok(caps) => Ok(Json(caps)),
         Err(e) => Ok(Json(PrinterCaps {

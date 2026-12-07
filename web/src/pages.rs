@@ -87,6 +87,7 @@ pub fn PrintQueuePage(ctx: Ctx) -> impl IntoView {
     // 打印机管理 / 默认设置都是 admin-only 接口；普通成员只保留自己的任务列表。
     let is_admin = move || ctx.user.get().map(|u| u.is_admin()).unwrap_or(false);
     let jobs = RwSignal::new(Vec::<PrintJob>::new());
+    let jobs_total = RwSignal::new(0i64);
     let printers = RwSignal::new(Vec::<Printer>::new());
     let printer_ok = RwSignal::new(false);
     let backend = RwSignal::new(String::new());
@@ -141,6 +142,7 @@ pub fn PrintQueuePage(ctx: Ctx) -> impl IntoView {
             if let Ok(r) = api::get::<JobsResp>("/api/v1/print-jobs").await {
                 printer_ok.set(r.printer_configured);
                 backend.set(r.backend.unwrap_or_default());
+                jobs_total.set(r.total);
                 jobs.set(r.jobs);
             }
             // 探活是写操作，单独 POST；列表接口保持只读。
@@ -164,6 +166,7 @@ pub fn PrintQueuePage(ctx: Ctx) -> impl IntoView {
             if let Ok(r) = api::get::<JobsResp>("/api/v1/print-jobs").await {
                 printer_ok.set(r.printer_configured);
                 backend.set(r.backend.unwrap_or_default());
+                jobs_total.set(r.total);
                 jobs.set(r.jobs);
             }
         });
@@ -688,6 +691,11 @@ pub fn PrintQueuePage(ctx: Ctx) -> impl IntoView {
                     <button class="btn" on:click=clear_jobs>"清空"</button>
                 </div>
             </div>
+            <Show when=move || { jobs_total.get() > jobs.get().len() as i64 }>
+                <p class="muted small" style="margin:0 0 8px;">
+                    {move || format!("共 {} 条，仅显示最近 {} 条", jobs_total.get(), jobs.get().len())}
+                </p>
+            </Show>
             <div class="pcard-body">
                 <div class="list-col">
                 {move || {
@@ -1102,6 +1110,7 @@ pub fn FamiliesPage(ctx: Ctx) -> impl IntoView {
     let detail_seq = RwSignal::new(0u64);
     let members = RwSignal::new(Vec::<FamilyMember>::new());
     let family_items = RwSignal::new(Vec::<Item>::new());
+    let family_total = RwSignal::new(0i64);
     let users = RwSignal::new(Vec::<UserRow>::new());
     let new_name = RwSignal::new(String::new());
     let m_user = RwSignal::new(String::new());
@@ -1132,6 +1141,7 @@ pub fn FamiliesPage(ctx: Ctx) -> impl IntoView {
         open_id.set(fid.clone());
         members.set(Vec::new());
         family_items.set(Vec::new());
+        family_total.set(0);
         add_items.set(Vec::new());
         pick_item.set(String::new());
         m_user.set(String::new());
@@ -1143,6 +1153,7 @@ pub fn FamiliesPage(ctx: Ctx) -> impl IntoView {
             }
             if let Ok(r) = api::get::<ListResp>(&format!("/api/v1/families/{fid}/items")).await {
                 if detail_seq.get() == seq && open_id.get() == fid {
+                    family_total.set(r.total);
                     family_items.set(r.items);
                 }
             }
@@ -1258,6 +1269,11 @@ pub fn FamiliesPage(ctx: Ctx) -> impl IntoView {
                             <Show when=move || open_id.get() == fid_show>
                                 <div class="sub-form">
                                     <div class="sub-title">"家庭相册"</div>
+                                    <Show when=move || { family_total.get() > family_items.get().len() as i64 }>
+                                        <p class="muted small">
+                                            {move || format!("共 {} 件，仅显示最近 {} 件", family_total.get(), family_items.get().len())}
+                                        </p>
+                                    </Show>
                                     {move || family_items.get().is_empty().then(|| view! {
                                         <p class="muted small">"还没有作品，可从下方选择自己的作品加入。"</p>
                                     })}

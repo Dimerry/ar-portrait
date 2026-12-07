@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, Query, State};
@@ -614,41 +615,76 @@ fn find_motion_candidates(buf: &[u8]) -> Vec<usize> {
 
 /// 用 ffprobe 确认切出来的字节确实是一个带视频流的容器
 async fn has_video_stream(p: &Path) -> bool {
-    let out = tokio::process::Command::new("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=codec_name",
-            "-of",
-            "csv=p=0",
-        ])
-        .arg(p)
-        .kill_on_drop(true)
-        .output()
-        .await;
-    matches!(out, Ok(o) if o.status.success() && !o.stdout.is_empty())
+    let mut cmd = tokio::process::Command::new("ffprobe");
+    cmd.args([
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=codec_name",
+        "-of",
+        "csv=p=0",
+    ])
+    .arg(p)
+    .kill_on_drop(true);
+    match tokio::time::timeout(Duration::from_secs(10), cmd.output()).await {
+        Ok(Ok(o)) => o.status.success() && !o.stdout.is_empty(),
+        _ => false,
+    }
+}
+
+/// 从文件尾部按 1 MiB 窗口倒序扫描内嵌 MP4 起点，避免把 64 MiB 整段读进内存。
+/// 相邻窗口保留 8 字节重叠，`ftyp` 跨窗口也能命中。
+fn scan_motion_candidates(src: &Path, size: u64) -> std::io::Result<Vec<u64>> {
+    use std::io::{Read, Seek, SeekFrom};
+    const SCAN_BYTES: u64 = 64 * 1024 * 1024;
+    const WINDOW: usize = 1024 * 1024;
+    const MAX_HITS: usize = 4;
+
+    let scan_start = size.saturating_sub(SCAN_BYTES);
+    let mut f = std::fs::File::open(src)?;
+    let mut buf = vec![0u8; WINDOW];
+    let mut hits: Vec<u64> = Vec::new();
+    let mut pos = size;
+    while pos > scan_start && hits.len() < MAX_HITS {
+        let chunk_start = pos.saturating_sub(WINDOW as u64).max(scan_start);
+        let len = (pos - chunk_start) as usize;
+        f.seek(SeekFrom::Start(chunk_start))?;
+        f.read_exact(&mut buf[..len])?;
+        for cand in find_motion_candidates(&buf[..len]) {
+            let abs = chunk_start + cand as u64;
+            if !hits.contains(&abs) {
+                hits.push(abs);
+                if hits.len() >= MAX_HITS {
+                    break;
+                }
+            }
+        }
+        if chunk_start <= scan_start {
+            break;
+        }
+        pos = chunk_start + 8;
+    }
+    Ok(hits)
 }
 
 /// 从动态照片里抽出内嵌视频。返回 (临时 mp4 路径, 视频在源文件里的起始偏移)。
 async fn extract_motion_video(tmp_dir: &Path, src: &Path, size: u64) -> Option<(PathBuf, u64)> {
-    const SCAN_BYTES: u64 = 64 * 1024 * 1024;
     // 小于 512KB 的不可能是动态照片，直接跳过，省一次全文件扫描
     if size < 512 * 1024 {
         return None;
     }
-    let tail = size.min(SCAN_BYTES);
-    let tail_start = size - tail;
+    // 倒序扫描是 CPU 密集的同步循环，放到 blocking 线程，别占 tokio worker。
+    let scan_src = src.to_path_buf();
+    let candidates = match tokio::task::spawn_blocking(move || scan_motion_candidates(&scan_src, size))
+        .await
+    {
+        Ok(Ok(v)) => v,
+        _ => return None,
+    };
 
-    let mut f = tokio::fs::File::open(src).await.ok()?;
-    f.seek(std::io::SeekFrom::Start(tail_start)).await.ok()?;
-    let mut buf = Vec::with_capacity(tail as usize);
-    f.read_to_end(&mut buf).await.ok()?;
-
-    for cand in find_motion_candidates(&buf) {
-        let start = tail_start + cand as u64;
+    for start in candidates {
         let out = tmp_dir.join(format!("motion-{}.mp4", uuid::Uuid::new_v4()));
         let mut rf = tokio::fs::File::open(src).await.ok()?;
         if rf.seek(std::io::SeekFrom::Start(start)).await.is_err() {
@@ -800,6 +836,26 @@ mod tests {
             .chain(std::iter::repeat(0u8).take(4096))
             .collect::<Vec<u8>>();
         assert!(super::find_motion_candidates(&v).is_empty());
+    }
+
+    #[test]
+    fn scan_motion_candidates_across_window_boundary() {
+        let dir = std::env::temp_dir().join(format!(
+            "arp-motion-scan-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tail.jpg");
+        let size = 2 * 1024 * 1024 + 8192;
+        let mut data = vec![0u8; size];
+        // 让 ftyp 落在 1 MiB 窗口边界附近，验证相邻窗口的 8 字节重叠。
+        let pos = 1024 * 1024 - 2;
+        data[pos..pos + 4].copy_from_slice(b"ftyp");
+        data[pos + 4..pos + 8].copy_from_slice(b"isom");
+        std::fs::write(&path, &data).unwrap();
+        let hits = super::scan_motion_candidates(&path, size as u64).unwrap();
+        assert_eq!(hits.first().copied(), Some((pos - 4) as u64));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

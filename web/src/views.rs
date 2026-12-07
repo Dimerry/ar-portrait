@@ -810,7 +810,7 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
             return;
         }
         let msg = if is_admin {
-            "确定清空回收站？将永久删除所有成员在回收站中的作品及文件，无法恢复。"
+            "确定清空回收站？将永久删除你自己在回收站中的作品及文件，无法恢复（成员回收站不受影响）。"
         } else {
             "确定清空回收站？其中的作品将被永久删除，无法恢复。"
         };
@@ -1061,13 +1061,21 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
                             on:click=move |_| {
                             let id = card_id.clone();
                             if sheet_mode.get() {
+                                let limit = if sheet_kind.get_untracked() == "idphoto" {
+                                    dialog
+                                        .get_untracked()
+                                        .map(|d| idphoto_max_photos(&d.id_size))
+                                        .unwrap_or(12)
+                                } else {
+                                    9
+                                };
                                 let mut cur = picked.get();
                                 if let Some(pos) = cur.iter().position(|x| *x == id) {
                                     cur.remove(pos);
-                                } else if cur.len() < 9 {
+                                } else if cur.len() < limit {
                                     cur.push(id);
                                 } else {
-                                    toast(ctx, "最多选择 9 件");
+                                    toast(ctx, &format!("最多选择 {limit} 件"));
                                 }
                                 picked.set(cur);
                                 return;
@@ -1571,6 +1579,7 @@ pub fn PrintDialog(ctx: Ctx, draft: RwSignal<Option<PrintDraft>>, on_saved: Call
                     "paper": d.paper,
                     "note": d.note,
                     "printerId": printer,
+                    "clearPrinter": d.printer_id.is_none(),
                     "transforms": d.transforms,
                     "marginMm": d.margin_mm,
                     "quality": d.quality,
@@ -1881,7 +1890,12 @@ pub fn PrintDialog(ctx: Ctx, draft: RwSignal<Option<PrintDraft>>, on_saved: Call
                                         {move || printers.get().into_iter().map(|p| {
                                             let id = p.id.clone();
                                             let sel = p.id.clone();
-                                            let label = format!("{} · {}", p.name, p.addr());
+                                            let addr = p.addr();
+                                            let label = if addr.trim().is_empty() {
+                                                p.name.clone()
+                                            } else {
+                                                format!("{} · {}", p.name, addr)
+                                            };
                                             view! { <option value=id selected=move || draft.get().and_then(|d| d.printer_id.as_deref().map(|x| x == sel)).unwrap_or(false)>{label}</option> }
                                         }).collect_view()}
                                     </select>
@@ -2215,6 +2229,10 @@ fn Detail(ctx: Ctx, dialog: RwSignal<Option<PrintDraft>>) -> impl IntoView {
             let video = it.video_name.clone().map(|v| format!("/f/{v}"));
             let video_file = it.video_name.clone();
             let trashed = it.deleted_at.is_some();
+            let can_edit = it.may_edit();
+            let can_print = it.may_print();
+            let can_share = it.may_share();
+            let can_delete = it.may_delete();
 
             let id_share = it.id.clone();
             let do_share = move |_| {
@@ -2366,7 +2384,7 @@ fn Detail(ctx: Ctx, dialog: RwSignal<Option<PrintDraft>>) -> impl IntoView {
                                             {it.width.zip(it.height).map(|(w, h)| format!(" · {w}×{h}")).unwrap_or_default()}
                                         </p>
                                     </div>
-                                    {(!trashed).then(|| view! {
+                                    {(!trashed && can_print).then(|| view! {
                                         <button class="btn primary detail-print" on:click=do_print>"申请打印"</button>
                                     })}
                                 </div>
@@ -2376,9 +2394,9 @@ fn Detail(ctx: Ctx, dialog: RwSignal<Option<PrintDraft>>) -> impl IntoView {
                                     {video_file.as_ref().map(|v| view! {
                                         <a class="btn" href=format!("/f/{v}") download="">"下载视频"</a>
                                     })}
-                                    {(!trashed).then(|| view! { <button class="btn" on:click=do_rename>"重命名"</button> })}
-                                    {(!trashed).then(|| view! { <button class="btn" on:click=do_share>"分享"</button> })}
-                                    {(!trashed).then(|| view! {
+                                    {(!trashed && can_edit).then(|| view! { <button class="btn" on:click=do_rename>"重命名"</button> })}
+                                    {(!trashed && can_share).then(|| view! { <button class="btn" on:click=do_share>"分享"</button> })}
+                                    {(!trashed && can_edit).then(|| view! {
                                         <button class="btn"
                                             on:click=move |_| { if let Some(el) = video_input.get() { el.click(); } }
                                             disabled=move || video_busy.get()>
@@ -2390,11 +2408,12 @@ fn Detail(ctx: Ctx, dialog: RwSignal<Option<PrintDraft>>) -> impl IntoView {
                                     })}
                                 </div>
                                 <div class="row">
-                                    {if trashed {
-                                        view! { <button class="btn" on:click=restore>"恢复"</button> }.into_any()
-                                    } else {
-                                        view! { <button class="btn danger" on:click=del>"移入回收站"</button> }.into_any()
-                                    }}
+                                    {(trashed && can_delete).then(|| view! {
+                                        <button class="btn" on:click=restore>"恢复"</button>
+                                    })}
+                                    {(!trashed && can_delete).then(|| view! {
+                                        <button class="btn danger" on:click=del>"移入回收站"</button>
+                                    })}
                                 </div>
                             </div>
                         </div>
@@ -2559,15 +2578,52 @@ fn MemberPhotosManage(ctx: Ctx, open: RwSignal<bool>) -> impl IntoView {
     let users = RwSignal::new(Vec::<UserRow>::new());
     let loading = RwSignal::new(true);
     let err = RwSignal::new(String::new());
+    let note = RwSignal::new(String::new());
 
     let reload = move || {
         loading.set(true);
         err.set(String::new());
+        note.set(String::new());
         spawn_local(async move {
-            match api::get::<ListResp>("/api/v1/items?scope=members&page=1&pageSize=1000").await {
-                Ok(r) => rows.set(r.items),
-                Err(e) => { err.set(e.to_string()); loading.set(false); return; }
+            // 后端单页上限 100；这里逐页拉完，避免成员照片一多就被静默截断。
+            let first = match api::get::<ListResp>(
+                "/api/v1/items?scope=members&page=1&pageSize=100",
+            )
+            .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    err.set(e.to_string());
+                    loading.set(false);
+                    return;
+                }
+            };
+            let mut total = first.total;
+            let mut all: Vec<Item> = first.items;
+            let mut page = 1i64;
+            while (all.len() as i64) < total && page < 100 {
+                page += 1;
+                let url = format!("/api/v1/items?scope=members&page={page}&pageSize=100");
+                match api::get::<ListResp>(&url).await {
+                    Ok(r) => {
+                        total = total.max(r.total);
+                        let got = r.items.len();
+                        all.extend(r.items);
+                        if got == 0 {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        err.set(e.to_string());
+                        loading.set(false);
+                        return;
+                    }
+                }
             }
+            if (all.len() as i64) < total {
+                note.set(format!("共 {total} 张，仅加载了前 {} 张", all.len()));
+            }
+            rows.set(all);
             if let Ok(u) = api::get::<Vec<UserRow>>("/api/v1/users").await {
                 users.set(u);
             }
@@ -2590,6 +2646,9 @@ fn MemberPhotosManage(ctx: Ctx, open: RwSignal<bool>) -> impl IntoView {
                         </p>
                         <button class="btn" on:click=move |_| reload()>"刷新"</button>
                     </div>
+                    <Show when=move || !note.get().is_empty()>
+                        <p class="muted small" style="margin:0;">{move || note.get()}</p>
+                    </Show>
                     <Show when=move || loading.get()><p class="muted">"正在加载…"</p></Show>
                     <Show when=move || !err.get().is_empty()><p class="sheet-err">{move || err.get()}</p></Show>
                     <Show when=move || !loading.get() && err.get().is_empty() && rows.get().is_empty()>
@@ -2613,15 +2672,22 @@ fn MemberPhotosManage(ctx: Ctx, open: RwSignal<bool>) -> impl IntoView {
                                 </div>
                                 <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px;">
                                     {items.into_iter().map(|it| {
-                                        let item = it.clone();
+                                        let item_id = it.id.clone();
                                         let title = it.display_title();
                                         let src = format!("/f/{}?w=320", enc(&it.image_name));
                                         view! {
                                             <button type="button" title=title
                                                 style="padding:0;border:1px solid #e6e8ee;border-radius:8px;overflow:hidden;background:#0b0d10;cursor:pointer;aspect-ratio:1;"
                                                 on:click=move |_| {
-                                                    ctx.detail.set(Some(item.clone()));
+                                                    // 走详情接口拿权限字段，避免管理员在这里直接套列表项后丢掉按钮。
+                                                    let id = item_id.clone();
                                                     open.set(false);
+                                                    spawn_local(async move {
+                                                        match api::get::<Item>(&format!("/api/v1/items/{id}")).await {
+                                                            Ok(d) => ctx.detail.set(Some(d)),
+                                                            Err(e) => fail(ctx, e),
+                                                        }
+                                                    });
                                                 }>
                                                 <img src=src alt="" loading="lazy"
                                                     style="width:100%;height:100%;object-fit:cover;display:block;"/>
@@ -2644,6 +2710,7 @@ fn MemberPhotosManage(ctx: Ctx, open: RwSignal<bool>) -> impl IntoView {
 #[component]
 fn ShareManage(ctx: Ctx, open: RwSignal<bool>) -> impl IntoView {
     let rows = RwSignal::new(Vec::<ShareLinkRow>::new());
+    let total = RwSignal::new(0i64);
     let loading = RwSignal::new(true);
     let err = RwSignal::new(String::new());
     let seq = RwSignal::new(0u64);
@@ -2659,6 +2726,7 @@ fn ShareManage(ctx: Ctx, open: RwSignal<bool>) -> impl IntoView {
                 Ok(r) => {
                     // 旧请求不能覆盖新刷新（连续点刷新/删除）。
                     if seq.get() == want {
+                        total.set(r.total);
                         rows.set(r.shares);
                         loading.set(false);
                     }
@@ -2706,6 +2774,11 @@ fn ShareManage(ctx: Ctx, open: RwSignal<bool>) -> impl IntoView {
                         </p>
                         <button class="btn" on:click=move |_| reload()>"刷新"</button>
                     </div>
+                    <Show when=move || { total.get() > rows.get().len() as i64 }>
+                        <p class="muted small" style="margin:0;">
+                            {move || format!("共 {} 条，仅显示最近 {} 条", total.get(), rows.get().len())}
+                        </p>
+                    </Show>
                     <Show when=move || loading.get()>
                         <p class="muted">"正在加载…"</p>
                     </Show>
@@ -2941,11 +3014,20 @@ fn ScanOverlay(ctx: Ctx) -> impl IntoView {
                         if r.targets.is_empty() {
                             status.set("目标库还没有可扫描的作品，请先上传带视频的作品".into());
                             ui_visible.set(true);
-                        } else if let (Some(stage), Some(cam)) =
-                            (ar_ref.get_untracked(), video_ref.get_untracked())
-                        {
-                            if let Ok(json) = serde_json::to_string(&r.targets) {
-                                ar_scan_add_targets(&cam, &stage, &json);
+                        } else {
+                            let n = r.targets.len();
+                            let total = r.total.max(n as i64);
+                            status.set(if r.truncated || total > n as i64 {
+                                format!("目标较多，仅加载前 {n} 个（共 {total} 个）")
+                            } else {
+                                format!("已加载 {n} 个扫描目标")
+                            });
+                            if let (Some(stage), Some(cam)) =
+                                (ar_ref.get_untracked(), video_ref.get_untracked())
+                            {
+                                if let Ok(json) = serde_json::to_string(&r.targets) {
+                                    ar_scan_add_targets(&cam, &stage, &json);
+                                }
                             }
                         }
                     }

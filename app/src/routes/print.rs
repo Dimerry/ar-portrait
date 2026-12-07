@@ -1105,9 +1105,14 @@ pub struct PatchJob {
     pub copies: Option<i64>,
     #[serde(default)]
     pub paper: Option<String>,
-    /// 三态：字段缺省 = 不改；null = 跟随默认；字符串 = 指定打印机
+    /// 三态：字段缺省 = 不改；null = 跟随默认；字符串 = 指定打印机。
+    /// serde 对 `Option<Option<T>>` 无法区分“缺省”和 `null`，所以前端
+    /// 想显式清空时同时发 `clearPrinter: true`。
     #[serde(default)]
     pub printer_id: Option<Option<String>>,
+    /// 显式清空打印机，跟随默认（优先于 printerId）
+    #[serde(default)]
+    pub clear_printer: bool,
     #[serde(default)]
     pub note: Option<String>,
     #[serde(default)]
@@ -1263,7 +1268,10 @@ pub async fn patch(
 
     let mut printer_id: Option<String> = row.get("printer_id");
     let mut printer_name: Option<String> = None;
-    if let Some(next) = body.printer_id {
+    if body.clear_printer {
+        // 显式“跟随默认”：不能依赖 printerId=null（serde 会当成字段缺省）。
+        printer_id = None;
+    } else if let Some(next) = body.printer_id {
         match next.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
             Some(pid) => {
                 let name: Option<String> =
@@ -1365,6 +1373,12 @@ pub async fn list(State(st): State<AppState>, user: AuthUser) -> ApiResult<Json<
         q = q.bind(&user.id);
     }
     let rows = q.fetch_all(&st.pool).await?;
+    let count_sql = format!("SELECT COUNT(*) FROM print_jobs j {filter}");
+    let mut cq = sqlx::query_scalar::<_, i64>(&count_sql);
+    if !user.is_admin() {
+        cq = cq.bind(&user.id);
+    }
+    let total = cq.fetch_one(&st.pool).await?;
 
     let jobs: Vec<Value> = rows
         .iter()
@@ -1400,6 +1414,7 @@ pub async fn list(State(st): State<AppState>, user: AuthUser) -> ApiResult<Json<
 
     Ok(Json(json!({
         "jobs": jobs,
+        "total": total,
         "printerConfigured": printer_configured,
         "backend": st.cfg.print_backend,
         "defaultId": default_id,
@@ -1488,7 +1503,7 @@ pub async fn cancel(
 }
 
 /// 撤销 CUPS 队列中的作业（尽力而为，失败不影响本地状态收敛）
-async fn cancel_cups(job: &str) {
+pub(crate) async fn cancel_cups(job: &str) {
     let mut cmd = tokio::process::Command::new("cancel");
     cmd.arg(job).kill_on_drop(true);
     match tokio::time::timeout(Duration::from_secs(10), cmd.output()).await {
