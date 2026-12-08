@@ -212,6 +212,11 @@ async fn row_to_printer(pool: &sqlx::SqlitePool, r: &sqlx::sqlite::SqliteRow) ->
 
 const COLS: &str = "id, name, host, port, protocol, is_default, queue, driver, last_seen_at, last_status, model, state, state_reasons, created_at";
 
+/// CUPS 队列是容器内的易失状态：容器重建后 PPD/队列全部消失，而打印机记录还在
+/// 数据库里。读选项和提交打印都可能需要重建同一个队列，这里串行化创建过程，
+/// 避免并发 `lpadmin` 互相覆盖。
+static QUEUE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn state_text(state: Option<&str>) -> String {
     match state {
         Some("idle") => "空闲".into(),
@@ -1572,6 +1577,21 @@ fn parse_caps(out: &str) -> PrinterCaps {
     caps
 }
 
+/// Fallback shape when the queue/PPD cannot be read or created.
+fn caps_unavailable(message: String) -> PrinterCaps {
+    PrinterCaps {
+        available: false,
+        quality: vec!["normal".into()],
+        color_modes: vec!["color".into()],
+        media_types: vec![MediaTypeCap {
+            value: "plain".into(),
+            label: "普通纸".into(),
+        }],
+        message: Some(message),
+        ..Default::default()
+    }
+}
+
 /// 读取某个 CUPS 队列的 PPD 选项。队列不存在/PPD 未生成时返回错误。
 pub async fn queue_capabilities(queue: &str) -> anyhow::Result<PrinterCaps> {
     let out = tokio::time::timeout(
@@ -1608,9 +1628,9 @@ pub async fn capabilities(
     _user: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<PrinterCaps>> {
-    // 纯读：只查已有队列的 PPD，不在这里 lpadmin 建队列。
-    // 普通成员打开打印预览不应触发 20s+ 的建队列副作用；建队列留给管理员
-    // 的连接/探活/派发路径。
+    // 正常情况下只读已有队列的 PPD。CUPS 队列在容器重建后会消失，而打印机
+    // 记录仍在数据库里；此时（且仅在此时）按需重建一次，再返回真实选项。
+    // 重建被 QUEUE_LOCK 串行化，不会让并发请求重复执行 lpadmin。
     let row: Option<Option<String>> =
         sqlx::query_scalar("SELECT queue FROM printers WHERE id=?1")
             .bind(&id)
@@ -1621,19 +1641,21 @@ pub async fn capabilities(
     };
     let queue = clean_queue_name(&queue_of(&id, explicit.as_deref()))
         .ok_or_else(|| ApiError::BadRequest("打印机队列名非法".into()))?;
+    if let Ok(caps) = queue_capabilities(&queue).await {
+        return Ok(Json(caps));
+    }
+
+    let _guard = QUEUE_LOCK.lock().await;
+    // Another request may have created it while we waited.
+    if let Ok(caps) = queue_capabilities(&queue).await {
+        return Ok(Json(caps));
+    }
+    if let Err(e) = ensure_queue(&st, Some(&id)).await {
+        return Ok(Json(caps_unavailable(format!("打印机队列未就绪：{e}"))));
+    }
     match queue_capabilities(&queue).await {
         Ok(caps) => Ok(Json(caps)),
-        Err(e) => Ok(Json(PrinterCaps {
-            available: false,
-            quality: vec!["normal".into()],
-            color_modes: vec!["color".into()],
-            media_types: vec![MediaTypeCap {
-                value: "plain".into(),
-                label: "普通纸".into(),
-            }],
-            message: Some(e.to_string()),
-            ..Default::default()
-        })),
+        Err(e) => Ok(Json(caps_unavailable(e.to_string()))),
     }
 }
 

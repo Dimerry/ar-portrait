@@ -341,18 +341,18 @@ docker compose up -d --build
 ```
 
 - 升级前先备份；回滚可用旧镜像（重建前的镜像 tag 保留为 `ar-portrait:<version>-prev` 或自行 `docker tag`）。
-- 实验版本号 = 主线版本 + `0.0.1` 并带 `-exp<N>`（主线 `0.3.0` → `0.3.1-exp1`、`0.3.1-exp2`……，`N` 每个版本从 1 开始），文件名沿用该版本号；仅供自建尝鲜，不承接正式发布。
+- 实验版本号 = 主线版本 + `0.0.1` 并带 `-exp<N>`（主线 `0.3.1` → `0.3.2-exp1`、`0.3.2-exp2`……，`N` 每个版本从 1 开始），文件名沿用该版本号；仅供自建尝鲜，不承接正式发布。
 
 ## 分支与版本
 
 - `main`：稳定发布线，发布 tag 打在 main 上。**不接受直接提交或推送**；只通过合并验证过的 `experimental` 更新。README 等文档更新可直接提交到 `main`（不含代码）。
 - `experimental`：实验分支，所有代码改动先提交并推送到这里；可随时 rebase / force-push / reset，不保证稳定或数据兼容，不承接发布，验证后再合回 main。**功能改动提交到这里**
 
-当前主线版本 `0.3.0`（`app/Cargo.toml` / `web/Cargo.toml`）；下一个实验系列从 `0.3.1-exp1` 开始（当前未构建）。
+当前主线版本 `0.3.1`（`app/Cargo.toml` / `web/Cargo.toml`）；下一个实验系列从 `0.3.2-exp1` 开始（当前未构建）。
 
 ## 发布与镜像
 
-- 镜像：`ghcr.io/dimerry/ar-portrait`。推送 `v*` tag 后由 GitHub Actions 构建并推送，当前主线镜像 `0.3.0`，仅 `linux/amd64`。
+- 镜像：`ghcr.io/dimerry/ar-portrait`。推送 `v*` tag 后由 GitHub Actions 构建并推送，当前主线镜像 `0.3.1`，仅 `linux/amd64`。
 - 发布物：GitHub Release 记录镜像坐标与升级/备份说明，见 [Releases](https://github.com/Dimerry/ar-portrait/releases)。
 - CUPS、ffmpeg、libheif 已包含在镜像内。
 
