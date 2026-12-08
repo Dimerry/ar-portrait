@@ -301,6 +301,9 @@ pub struct FocalEstimator {
     /// Currently served estimate; updated at milestones with hysteresis so a
     /// per-frame drifting median cannot make rendered content "breathe".
     served: Option<f64>,
+    /// External lock (hardware focal × current zoom). While set, observations
+    /// are ignored and `estimate()` returns this value.
+    locked: Option<f64>,
     next_recompute: usize,
     pub default_ratio: f64,
 }
@@ -312,9 +315,27 @@ impl FocalEstimator {
             pos: 0,
             observed: 0,
             served: None,
+            locked: None,
             next_recompute: 12,
             default_ratio,
         }
+    }
+
+    /// Freezes the estimate at `ratio` (from hardware intrinsics and the
+    /// current zoom). Observations are ignored until [`unlock`](Self::unlock).
+    pub fn lock(&mut self, ratio: f64) {
+        if ratio.is_finite() && ratio > 0.0 {
+            self.locked = Some(ratio);
+        }
+    }
+
+    /// Resumes self-calibration from the existing samples.
+    pub fn unlock(&mut self) {
+        self.locked = None;
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.locked.is_some()
     }
 
     fn median(&self) -> f64 {
@@ -325,6 +346,9 @@ impl FocalEstimator {
 
     /// Feed one object->image homography (any uniform-scale object frame).
     pub fn observe(&mut self, h_obj: &Matrix3<f64>, width: f64, height: f64) {
+        if self.locked.is_some() {
+            return;
+        }
         let long_side = width.max(height);
         let (cx, cy) = (width / 2.0, height / 2.0);
         let col = |i: usize| (h_obj[(0, i)], h_obj[(1, i)], h_obj[(2, i)]);
@@ -373,7 +397,7 @@ impl FocalEstimator {
 
     /// Currently served estimate; the default until enough evidence.
     pub fn estimate(&self) -> f64 {
-        self.served.unwrap_or(self.default_ratio)
+        self.locked.or(self.served).unwrap_or(self.default_ratio)
     }
 }
 
@@ -507,5 +531,24 @@ mod tests {
         let ratio = est.estimate();
         let err = (ratio - f_gt / 640.0).abs() / (f_gt / 640.0);
         assert!(err < 0.05, "focal ratio {ratio:.3} vs gt {:.3}", f_gt / 640.0);
+    }
+
+    #[test]
+    fn focal_lock_freezes_and_unlocks() {
+        let k = Intrinsics { fx: 520.0, fy: 520.0, cx: 320.0, cy: 240.0 };
+        let pose = sample_pose();
+        let h = homography_for(&pose, &k, 320.0, 320.0, 1.0);
+        let h_obj = h * marker_from_object(320.0, 320.0, 1.0);
+        let mut est = FocalEstimator::new(DEFAULT_FOCAL_RATIO);
+        est.lock(0.65);
+        for _ in 0..50 {
+            est.observe(&h_obj, 640.0, 480.0);
+        }
+        assert_eq!(est.estimate(), 0.65);
+        assert!(est.is_locked());
+        est.unlock();
+        assert!(!est.is_locked());
+        // No samples were collected while locked, so the default is served.
+        assert_eq!(est.estimate(), DEFAULT_FOCAL_RATIO);
     }
 }

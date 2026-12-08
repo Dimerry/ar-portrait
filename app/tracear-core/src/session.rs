@@ -82,6 +82,17 @@ impl Session {
         self.focal.estimate()
     }
 
+    /// Freezes the focal estimate at `ratio` (hardware focal × current zoom).
+    /// Observations are ignored until [`clear_focal_ratio`](Self::clear_focal_ratio).
+    pub fn set_focal_ratio(&mut self, ratio: f64) {
+        self.focal.lock(ratio);
+    }
+
+    /// Resumes focal self-calibration.
+    pub fn clear_focal_ratio(&mut self) {
+        self.focal.unlock();
+    }
+
     pub fn reset(&mut self) {
         self.pipeline.reset();
         for s in self.states.iter_mut() {

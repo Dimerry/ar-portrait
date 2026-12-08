@@ -147,6 +147,15 @@ export class Engine {
         wasm.engine_reset(this.__wbg_ptr);
     }
     /**
+     * Freeze the focal estimate at `ratio` (f / long side), e.g. from the
+     * camera's hardware intrinsics and current zoom. `ratio <= 0` resumes
+     * self-calibration.
+     * @param {number} ratio
+     */
+    set_focal_ratio(ratio) {
+        wasm.engine_set_focal_ratio(this.__wbg_ptr, ratio);
+    }
+    /**
      * Cap the number of simultaneously tracked markers (0 = unlimited).
      * With 1 the session is exclusive: once a target is acquired, no other
      * detection runs at all until it is lost — the cheapest and steadiest
