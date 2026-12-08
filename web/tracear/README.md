@@ -2,11 +2,12 @@
 
 - Source: https://github.com/Dimerry/TraceAR (maintained fork of
   https://github.com/CagKebabi/TraceAR)
-- Version: `0.3.0-photon.1` (see `VERSION`)
+- Version: see `VERSION` (currently `0.4.0-photon.1`)
 - License: MIT (see `LICENSE-TraceAR`)
 
-Files are copied from the SDK tarball attached to the GitHub release
-`v0.3.0-photon.1`, except `index.js` imports use explicit `.js` extensions so
+Files are copied from the SDK tarball attached to the matching GitHub
+release (see `VERSION`), except `index.js` imports use explicit `.js`
+extensions so
 they can be served directly by the browser (the npm build relies on a
 bundler). No other modifications.
 
