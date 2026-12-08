@@ -27,6 +27,7 @@ pub enum MarkerStatus {
     Tracked,
 }
 
+#[derive(Clone)]
 pub struct PipelineResult {
     pub status: MarkerStatus,
     pub homography: Option<Matrix3<f64>>,
@@ -281,26 +282,42 @@ fn not_found() -> PipelineResult {
     }
 }
 
-/// Hides all but the best of a set of overlapping results. Overlapping
-/// targets keep their internal tracker state (only the output is cleared), so
-/// the suppressed one can take over the moment the winner disappears.
-fn suppress_duplicates(
-    results: &mut [PipelineResult],
+/// What duplicate arbitration decided this frame. Computed without mutating
+/// state so the same policy can also be used to count visible targets before
+/// the detection budget is spent.
+struct SuppressionPlan {
+    keep: Vec<bool>,
+    owner: Vec<Option<usize>>,
+}
+
+/// Hides all but the best of a set of overlapping results.
+///
+/// `owner[i]` is a sticky lock: while that target is still present, `i` stays
+/// hidden even if a noisy frame projects its quad somewhere else. This is what
+/// keeps a duplicate from flashing for one frame (the client then holds the
+/// video for its own timeout, which turns one bad frame into a visible flash).
+fn plan_suppression(
+    results: &[PipelineResult],
     markers: &[CompiledMarker],
-    was_visible: &mut [bool],
+    was_visible: &[bool],
+    owner: &[Option<usize>],
     cfg: &DuplicateConfig,
-) {
+) -> SuppressionPlan {
     let n = results.len().min(markers.len()).min(was_visible.len());
+    let present: Vec<bool> = results[..n]
+        .iter()
+        .map(|r| r.status != MarkerStatus::NotFound)
+        .collect();
     if !cfg.enabled {
-        for i in 0..n {
-            was_visible[i] = results[i].status != MarkerStatus::NotFound;
-        }
-        return;
+        return SuppressionPlan {
+            keep: present,
+            owner: vec![None; n],
+        };
     }
 
     let mut entries: Vec<(usize, f32, [Point; 4], f32)> = Vec::new();
     for i in 0..n {
-        if results[i].status == MarkerStatus::NotFound {
+        if !present[i] {
             continue;
         }
         let Some(h) = &results[i].homography else { continue };
@@ -322,11 +339,12 @@ fn suppress_duplicates(
             .then(a.0.cmp(&b.0))
     });
 
-    let mut kept: Vec<([Point; 4], f32)> = Vec::new();
+    let mut kept: Vec<(usize, [Point; 4], f32)> = Vec::new();
     let mut keep = vec![false; n];
+    let mut nms_owner: Vec<Option<usize>> = vec![None; n];
     for (i, _, quad, area) in entries {
-        let mut duplicate = false;
-        for &(kept_quad, kept_area) in &kept {
+        let mut duplicate_of = None;
+        for &(k, kept_quad, kept_area) in &kept {
             let smaller = area.min(kept_area);
             if smaller <= 0.0 {
                 continue;
@@ -336,22 +354,81 @@ fn suppress_duplicates(
                 continue;
             }
             if quad_overlap(&quad, &kept_quad) / smaller >= cfg.min_overlap {
-                duplicate = true;
+                duplicate_of = Some(k);
                 break;
             }
         }
-        if !duplicate {
-            kept.push((quad, area));
-            keep[i] = true;
+        match duplicate_of {
+            Some(k) => nms_owner[i] = Some(k),
+            None => {
+                kept.push((i, quad, area));
+                keep[i] = true;
+            }
         }
     }
 
+    // Apply the sticky lock after the geometric pass. A locked marker follows
+    // its owner chain; it is released only when the chain reaches an absent
+    // target (so the survivor can take over the moment the winner is lost).
+    let mut new_owner = vec![None; n];
     for i in 0..n {
-        if results[i].status != MarkerStatus::NotFound && !keep[i] {
+        if !present[i] {
+            continue;
+        }
+        if let Some(mut o) = owner[i] {
+            let mut hops = 0;
+            loop {
+                if o >= n || !present[o] {
+                    o = usize::MAX;
+                    break;
+                }
+                match owner.get(o).and_then(|x| *x) {
+                    Some(oo) if oo != o && hops < n => {
+                        o = oo;
+                        hops += 1;
+                    }
+                    _ => break,
+                }
+            }
+            if o != usize::MAX && o != i {
+                keep[i] = false;
+                new_owner[i] = Some(o);
+                continue;
+            }
+        }
+        new_owner[i] = if keep[i] { None } else { nms_owner[i] };
+    }
+
+    SuppressionPlan { keep, owner: new_owner }
+}
+
+fn apply_suppression(
+    results: &mut [PipelineResult],
+    plan: &SuppressionPlan,
+    was_visible: &mut [bool],
+    owner: &mut [Option<usize>],
+) {
+    let n = plan.keep.len().min(results.len());
+    for i in 0..n {
+        if results[i].status != MarkerStatus::NotFound && !plan.keep[i] {
             results[i] = not_found();
         }
-        was_visible[i] = keep[i];
+        was_visible[i] = plan.keep[i];
+        owner[i] = plan.owner[i];
     }
+}
+
+/// Stateless convenience used by tests: one frame, no prior lock.
+fn suppress_duplicates(
+    results: &mut [PipelineResult],
+    markers: &[CompiledMarker],
+    was_visible: &mut [bool],
+    cfg: &DuplicateConfig,
+) {
+    let owner = vec![None; results.len()];
+    let plan = plan_suppression(results, markers, was_visible, &owner, cfg);
+    let mut owner = owner;
+    apply_suppression(results, &plan, was_visible, &mut owner);
 }
 
 
@@ -367,6 +444,9 @@ pub struct Pipeline {
     lost_age: Vec<u32>,
     /// Marker was reported last frame (duplicate-suppression hysteresis).
     was_visible: Vec<bool>,
+    /// Sticky duplicate lock: this marker stays hidden behind its owner while
+    /// the owner is present.
+    duplicate_owner: Vec<Option<usize>>,
     /// Round-robin cursor over long-lost markers.
     detect_cursor: usize,
     /// Round-robin cursor over recently lost (priority) markers.
@@ -389,6 +469,7 @@ impl Pipeline {
             states: Vec::new(),
             lost_age: Vec::new(),
             was_visible: Vec::new(),
+            duplicate_owner: Vec::new(),
             detect_cursor: 0,
             priority_cursor: 0,
             frame_index: 0,
@@ -401,6 +482,7 @@ impl Pipeline {
         self.states.push(None);
         self.lost_age.push(LOST_AGE_COLD);
         self.was_visible.push(false);
+        self.duplicate_owner.push(None);
         self.markers.len() - 1
     }
 
@@ -422,6 +504,9 @@ impl Pipeline {
         }
         for v in self.was_visible.iter_mut() {
             *v = false;
+        }
+        for o in self.duplicate_owner.iter_mut() {
+            *o = None;
         }
         self.detect_cursor = 0;
         self.priority_cursor = 0;
@@ -529,7 +614,18 @@ impl Pipeline {
         // stays even; while nothing is tracked, every frame scans (acquire
         // phase). A full tracked-slot set (max_tracked) suppresses detection
         // entirely.
-        let tracked_count = out.iter().filter(|r| r.is_some()).count();
+        let tracked_snapshot: Vec<PipelineResult> = out
+            .iter()
+            .map(|r| r.clone().unwrap_or_else(not_found))
+            .collect();
+        let tracked_plan = plan_suppression(
+            &tracked_snapshot,
+            &self.markers,
+            &self.was_visible,
+            &self.duplicate_owner,
+            &self.duplicate,
+        );
+        let tracked_count = tracked_plan.keep.iter().filter(|&&k| k).count();
         let slots_full = self.schedule.max_tracked > 0 && tracked_count >= self.schedule.max_tracked;
         let interval = self.schedule.cold_scan_interval.max(1);
         let cold_scan = tracked_count == 0 || self.frame_index % interval == 0;
@@ -580,11 +676,18 @@ impl Pipeline {
             .collect();
         // Cross-target arbitration runs after tracking/detection so duplicate
         // matches of the same physical picture cannot both reach the client.
-        suppress_duplicates(
-            &mut results,
+        let plan = plan_suppression(
+            &results,
             &self.markers,
-            &mut self.was_visible,
+            &self.was_visible,
+            &self.duplicate_owner,
             &self.duplicate,
+        );
+        apply_suppression(
+            &mut results,
+            &plan,
+            &mut self.was_visible,
+            &mut self.duplicate_owner,
         );
         results
     }
@@ -672,6 +775,36 @@ mod duplicate_tests {
         suppress_duplicates(&mut frame, &markers, &mut visible, &cfg);
         assert_eq!((frame[0].status, frame[1].status), (MarkerStatus::NotFound, MarkerStatus::Detected));
         assert_eq!(visible, [false, true]);
+    }
+
+    #[test]
+    fn one_bad_frame_does_not_release_a_locked_duplicate() {
+        let markers = [marker(100, 100), marker(100, 100)];
+        let cfg = DuplicateConfig::default();
+        let mut visible = [false, false];
+        let mut owner = [None, None];
+
+        // Frame 1: both overlap; 0 wins and 1 is locked behind it.
+        let mut frame = [found(Matrix3::identity(), 0.8), found(shifted(5.0, 0.0), 0.7)];
+        let plan = plan_suppression(&frame, &markers, &visible, &owner, &cfg);
+        apply_suppression(&mut frame, &plan, &mut visible, &mut owner);
+        assert_eq!(owner[1], Some(0));
+        assert_eq!(frame[1].status, MarkerStatus::NotFound);
+
+        // Frame 2: 1's quad jumps far away. The geometric pass alone would
+        // keep both; the sticky lock must keep 1 hidden.
+        let mut frame = [found(Matrix3::identity(), 0.8), found(shifted(500.0, 0.0), 0.7)];
+        let plan = plan_suppression(&frame, &markers, &visible, &owner, &cfg);
+        apply_suppression(&mut frame, &plan, &mut visible, &mut owner);
+        assert_eq!(frame[0].status, MarkerStatus::Detected);
+        assert_eq!(frame[1].status, MarkerStatus::NotFound);
+
+        // Frame 3: 0 is gone -> 1 is released and can take over immediately.
+        let mut frame = [not_found(), found(Matrix3::identity(), 0.7)];
+        let plan = plan_suppression(&frame, &markers, &visible, &owner, &cfg);
+        apply_suppression(&mut frame, &plan, &mut visible, &mut owner);
+        assert_eq!(frame[1].status, MarkerStatus::Detected);
+        assert_eq!(owner[1], None);
     }
 
     #[test]

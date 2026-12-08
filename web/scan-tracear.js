@@ -13,6 +13,10 @@
 
   var state = null;
   var scanMuted = true;
+  // 目标短暂丢失时 overlay 的视觉保留时间。跟踪状态仍由 SDK 的
+  // lostAfterMisses 管理（重捕获不受影响），这里只决定最后一帧画面
+  // 在屏幕上停留多久，避免目标移出后图像残留感过强。
+  var OVERLAY_COAST_MS = 180;
 
   function byId(id) { return document.getElementById(id); }
   function setStatus(text) {
@@ -190,9 +194,22 @@
     ov.dataset.targetId = c.target.id;
     ov.src = c.target.videoUrl;
     state.container.appendChild(ov);
-    var slot = { ov: ov, target: c.target, smooth: null };
+    var slot = { ov: ov, target: c.target, smooth: null, hideTimer: null, coasted: false };
     state.slots[index] = slot;
     return slot;
+  }
+
+  // 目标一段时间没有新位姿后先隐藏画面（并暂停解码），但保留 slot 的
+  // found 状态；下一帧 update 会立即恢复播放，不必等 targetLost。
+  function armOverlayCoast(slot) {
+    if (!slot) return;
+    if (slot.hideTimer) clearTimeout(slot.hideTimer);
+    slot.hideTimer = setTimeout(function () {
+      slot.hideTimer = null;
+      if (!slot.found || !slot.ov) return;
+      slot.ov.style.display = 'none';
+      try { slot.ov.pause(); slot.coasted = true; } catch (e) {}
+    }, OVERLAY_COAST_MS);
   }
 
   function syncStatus() {
@@ -209,7 +226,9 @@
     if (s.resizeHandler) window.removeEventListener('resize', s.resizeHandler);
     if (s.slots) {
       Object.keys(s.slots).forEach(function (k) {
-        var ov = s.slots[k] && s.slots[k].ov;
+        var slot = s.slots[k];
+        if (slot && slot.hideTimer) clearTimeout(slot.hideTimer);
+        var ov = slot && slot.ov;
         try { if (ov) { ov.pause(); ov.removeAttribute('src'); ov.load(); ov.remove(); } } catch (e) {}
       });
     }
@@ -335,10 +354,12 @@
         setStatus(c.target.title || '已识别');
         syncStatus();
         var ov = slot.ov;
+        slot.coasted = false;
         if (ov.paused) {
           var p = ov.play();
           if (p && p.catch) p.catch(function () { ov.muted = true; ov.play().catch(function () {}); });
         }
+        armOverlayCoast(slot);
       });
       tracker.on('targetLost', function (e) {
         if (state !== s) return;
@@ -349,6 +370,8 @@
           s.lockedCount = Math.max(0, s.lockedCount - 1);
         }
         slot.smooth = null;
+        if (slot.hideTimer) { clearTimeout(slot.hideTimer); slot.hideTimer = null; }
+        slot.coasted = false;
         s.locked = s.lockedCount > 0;
         try { slot.ov.pause(); } catch (err) {}
         slot.ov.style.display = 'none';
@@ -359,7 +382,13 @@
         if (state !== s) return;
         var slot = s.slots[e.index] || ensureSlot(e.index);
         if (!slot || !slot.found) return;
+        if (slot.coasted) {
+          slot.coasted = false;
+          var p = slot.ov.play();
+          if (p && p.catch) p.catch(function () {});
+        }
         applyOverlayQuad(e, slot);
+        armOverlayCoast(slot);
       });
       tracker.on('error', function (e) {
         if (state !== s) return;
