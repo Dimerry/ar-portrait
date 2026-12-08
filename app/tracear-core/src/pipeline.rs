@@ -151,15 +151,222 @@ fn select_attempts(
 /// Sentinel for "never found / long lost" — always outside the priority window.
 const LOST_AGE_COLD: u32 = u32::MAX;
 
+/// Cross-target duplicate suppression.
+///
+/// Two markers that are both visible in (nearly) the same image region are
+/// almost certainly the same physical picture matched twice (for example two
+/// similar photos in the library). Only the best one is reported; the others
+/// keep their tracker state but are hidden, so they can take over immediately
+/// when the winner is lost.
+pub struct DuplicateConfig {
+    pub enabled: bool,
+    /// Intersection / smaller quad area above which two targets are duplicates.
+    pub min_overlap: f32,
+    /// Allowed scale ratio (sqrt of area ratio) between duplicates. A small
+    /// marker nested inside a much larger one is a different target.
+    pub min_scale: f32,
+    pub max_scale: f32,
+    /// Score bonus for the target that was visible last frame (hysteresis):
+    /// a challenger must be better by this much to take over.
+    pub hysteresis: f32,
+}
+
+impl Default for DuplicateConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            min_overlap: 0.5,
+            min_scale: 0.5,
+            max_scale: 2.0,
+            hysteresis: 0.15,
+        }
+    }
+}
+
+type Point = [f32; 2];
+
+/// Projects a marker's [0,w]x[0,h] rectangle through its homography.
+fn project_quad(h: &Matrix3<f64>, w: f32, hgt: f32) -> Option<[Point; 4]> {
+    let corners = [[0.0, 0.0], [w, 0.0], [w, hgt], [0.0, hgt]];
+    let mut quad = [[0.0f32; 2]; 4];
+    for (i, c) in corners.iter().enumerate() {
+        let v = h * nalgebra::Vector3::new(c[0] as f64, c[1] as f64, 1.0);
+        if !v.z.is_finite() || v.z.abs() < 1e-6 {
+            return None;
+        }
+        let x = (v.x / v.z) as f32;
+        let y = (v.y / v.z) as f32;
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        quad[i] = [x, y];
+    }
+    Some(quad)
+}
+
+fn signed_area(poly: &[Point]) -> f32 {
+    let mut a = 0.0f32;
+    for i in 0..poly.len() {
+        let j = (i + 1) % poly.len();
+        a += poly[i][0] * poly[j][1] - poly[j][0] * poly[i][1];
+    }
+    a * 0.5
+}
+
+fn cross(a: Point, b: Point, p: Point) -> f32 {
+    (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+}
+
+fn segment_line_intersection(s: Point, p: Point, a: Point, b: Point) -> Option<Point> {
+    let r = [p[0] - s[0], p[1] - s[1]];
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let denom = r[0] * d[1] - r[1] * d[0];
+    if denom.abs() < 1e-9 {
+        return None;
+    }
+    let q = [a[0] - s[0], a[1] - s[1]];
+    let t = (q[0] * d[1] - q[1] * d[0]) / denom;
+    Some([s[0] + t * r[0], s[1] + t * r[1]])
+}
+
+/// Sutherland–Hodgman clip of `subject` by the convex polygon `clip`.
+fn clip_convex(subject: &[Point], clip: &[Point]) -> Vec<Point> {
+    let mut clip: Vec<Point> = clip.to_vec();
+    if signed_area(&clip) < 0.0 {
+        clip.reverse();
+    }
+    let mut output = subject.to_vec();
+    for i in 0..clip.len() {
+        if output.is_empty() {
+            break;
+        }
+        let a = clip[i];
+        let b = clip[(i + 1) % clip.len()];
+        let input = output;
+        output = Vec::with_capacity(input.len() + 2);
+        let mut s = *input.last().unwrap();
+        let mut s_in = cross(a, b, s) >= 0.0;
+        for &p in &input {
+            let p_in = cross(a, b, p) >= 0.0;
+            if p_in {
+                if !s_in {
+                    if let Some(x) = segment_line_intersection(s, p, a, b) {
+                        output.push(x);
+                    }
+                }
+                output.push(p);
+            } else if s_in {
+                if let Some(x) = segment_line_intersection(s, p, a, b) {
+                    output.push(x);
+                }
+            }
+            s = p;
+            s_in = p_in;
+        }
+    }
+    output
+}
+
+fn quad_overlap(a: &[Point; 4], b: &[Point; 4]) -> f32 {
+    signed_area(&clip_convex(a, b)).abs()
+}
+
+fn not_found() -> PipelineResult {
+    PipelineResult {
+        status: MarkerStatus::NotFound,
+        homography: None,
+        n_good: 0,
+        n_total: 0,
+        quality: 0.0,
+    }
+}
+
+/// Hides all but the best of a set of overlapping results. Overlapping
+/// targets keep their internal tracker state (only the output is cleared), so
+/// the suppressed one can take over the moment the winner disappears.
+fn suppress_duplicates(
+    results: &mut [PipelineResult],
+    markers: &[CompiledMarker],
+    was_visible: &mut [bool],
+    cfg: &DuplicateConfig,
+) {
+    let n = results.len().min(markers.len()).min(was_visible.len());
+    if !cfg.enabled {
+        for i in 0..n {
+            was_visible[i] = results[i].status != MarkerStatus::NotFound;
+        }
+        return;
+    }
+
+    let mut entries: Vec<(usize, f32, [Point; 4], f32)> = Vec::new();
+    for i in 0..n {
+        if results[i].status == MarkerStatus::NotFound {
+            continue;
+        }
+        let Some(h) = &results[i].homography else { continue };
+        let Some(quad) = project_quad(h, markers[i].width as f32, markers[i].height as f32)
+        else {
+            continue;
+        };
+        let area = signed_area(&quad).abs();
+        if area <= 1.0 {
+            continue;
+        }
+        let bonus = if was_visible[i] { cfg.hysteresis } else { 0.0 };
+        entries.push((i, results[i].quality + bonus, quad, area));
+    }
+    // Best score first; ties go to the lower marker index for determinism.
+    entries.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.0.cmp(&b.0))
+    });
+
+    let mut kept: Vec<([Point; 4], f32)> = Vec::new();
+    let mut keep = vec![false; n];
+    for (i, _, quad, area) in entries {
+        let mut duplicate = false;
+        for &(kept_quad, kept_area) in &kept {
+            let smaller = area.min(kept_area);
+            if smaller <= 0.0 {
+                continue;
+            }
+            let scale = (area / kept_area).sqrt();
+            if scale < cfg.min_scale || scale > cfg.max_scale {
+                continue;
+            }
+            if quad_overlap(&quad, &kept_quad) / smaller >= cfg.min_overlap {
+                duplicate = true;
+                break;
+            }
+        }
+        if !duplicate {
+            kept.push((quad, area));
+            keep[i] = true;
+        }
+    }
+
+    for i in 0..n {
+        if results[i].status != MarkerStatus::NotFound && !keep[i] {
+            results[i] = not_found();
+        }
+        was_visible[i] = keep[i];
+    }
+}
+
+
 #[derive(Default)]
 pub struct Pipeline {
     pub detector_config: DetectorConfig,
     pub tracker_config: TrackerConfig,
     pub schedule: DetectSchedule,
+    pub duplicate: DuplicateConfig,
     markers: Vec<CompiledMarker>,
     states: Vec<Option<TrackState>>,
     /// Frames since this marker was last tracked/detected (LOST_AGE_COLD = never).
     lost_age: Vec<u32>,
+    /// Marker was reported last frame (duplicate-suppression hysteresis).
+    was_visible: Vec<bool>,
     /// Round-robin cursor over long-lost markers.
     detect_cursor: usize,
     /// Round-robin cursor over recently lost (priority) markers.
@@ -177,9 +384,11 @@ impl Pipeline {
             detector_config: DetectorConfig::default(),
             tracker_config: TrackerConfig::default(),
             schedule: DetectSchedule::default(),
+            duplicate: DuplicateConfig::default(),
             markers: Vec::new(),
             states: Vec::new(),
             lost_age: Vec::new(),
+            was_visible: Vec::new(),
             detect_cursor: 0,
             priority_cursor: 0,
             frame_index: 0,
@@ -191,6 +400,7 @@ impl Pipeline {
         self.markers.push(marker);
         self.states.push(None);
         self.lost_age.push(LOST_AGE_COLD);
+        self.was_visible.push(false);
         self.markers.len() - 1
     }
 
@@ -210,6 +420,9 @@ impl Pipeline {
         for a in self.lost_age.iter_mut() {
             *a = LOST_AGE_COLD;
         }
+        for v in self.was_visible.iter_mut() {
+            *v = false;
+        }
         self.detect_cursor = 0;
         self.priority_cursor = 0;
         self.frame_index = 0;
@@ -219,7 +432,8 @@ impl Pipeline {
     /// Frame features are extracted once and shared across all markers.
     pub fn detect_only(&self, frame: &GrayImage) -> Vec<PipelineResult> {
         let feats = extract_frame_features(frame, &self.detector_config);
-        self.markers
+        let mut results: Vec<PipelineResult> = self
+            .markers
             .iter()
             .map(|m| match detect_marker_in(m, &feats, &self.detector_config) {
                 Some(d) => PipelineResult {
@@ -229,15 +443,18 @@ impl Pipeline {
                     n_total: d.matches,
                     quality: (d.inliers as f32 / 40.0).min(1.0),
                 },
-                None => PipelineResult {
-                    status: MarkerStatus::NotFound,
-                    homography: None,
-                    n_good: 0,
-                    n_total: 0,
-                    quality: 0.0,
-                },
+                None => not_found(),
             })
-            .collect()
+            .collect();
+        // Stateless call: no hysteresis, but the same geometric de-duplication.
+        let mut was_visible = vec![false; results.len()];
+        suppress_duplicates(
+            &mut results,
+            &self.markers,
+            &mut was_visible,
+            &self.duplicate,
+        );
+        results
     }
 
     /// Process one camera frame (stateful). `t` is the frame's capture
@@ -357,17 +574,147 @@ impl Pipeline {
             }
         }
 
-        out.into_iter()
-            .map(|r| {
-                r.unwrap_or(PipelineResult {
-                    status: MarkerStatus::NotFound,
-                    homography: None,
-                    n_good: 0,
-                    n_total: 0,
-                    quality: 0.0,
-                })
-            })
-            .collect()
+        let mut results: Vec<PipelineResult> = out
+            .into_iter()
+            .map(|r| r.unwrap_or_else(not_found))
+            .collect();
+        // Cross-target arbitration runs after tracking/detection so duplicate
+        // matches of the same physical picture cannot both reach the client.
+        suppress_duplicates(
+            &mut results,
+            &self.markers,
+            &mut self.was_visible,
+            &self.duplicate,
+        );
+        results
+    }
+}
+
+#[cfg(test)]
+mod duplicate_tests {
+    use super::*;
+    use crate::marker::CompiledMarker;
+
+    fn marker(w: u32, h: u32) -> CompiledMarker {
+        CompiledMarker {
+            width: w,
+            height: h,
+            positions: Vec::new(),
+            descriptors: Vec::new(),
+            tracking_levels: Vec::new(),
+        }
+    }
+
+    fn found(h: Matrix3<f64>, quality: f32) -> PipelineResult {
+        PipelineResult {
+            status: MarkerStatus::Detected,
+            homography: Some(h),
+            n_good: 20,
+            n_total: 25,
+            quality,
+        }
+    }
+
+    fn shifted(x: f64, y: f64) -> Matrix3<f64> {
+        Matrix3::new(1.0, 0.0, x, 0.0, 1.0, y, 0.0, 0.0, 1.0)
+    }
+
+    fn square() -> [Point; 4] {
+        [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]
+    }
+
+    #[test]
+    fn identical_quads_overlap_fully() {
+        let q = square();
+        assert!((quad_overlap(&q, &q) - 100.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn disjoint_quads_do_not_overlap() {
+        let a = square();
+        let b = [[50.0, 50.0], [60.0, 50.0], [60.0, 60.0], [50.0, 60.0]];
+        assert!(quad_overlap(&a, &b).abs() < 1e-3);
+    }
+
+    #[test]
+    fn overlapping_duplicates_keep_the_best() {
+        let markers = [marker(100, 100), marker(100, 100)];
+        let mut results = [found(Matrix3::identity(), 0.6), found(shifted(5.0, 0.0), 0.8)];
+        let mut visible = [false, false];
+        suppress_duplicates(
+            &mut results,
+            &markers,
+            &mut visible,
+            &DuplicateConfig::default(),
+        );
+        assert_eq!(results[0].status, MarkerStatus::NotFound);
+        assert_eq!(results[1].status, MarkerStatus::Detected);
+        assert_eq!(visible, [false, true]);
+    }
+
+    #[test]
+    fn hysteresis_keeps_the_incumbent_until_the_challenger_is_clearly_better() {
+        let markers = [marker(100, 100), marker(100, 100)];
+        let cfg = DuplicateConfig::default();
+        let mut visible = [false, false];
+
+        let mut frame = [found(Matrix3::identity(), 0.8), found(shifted(4.0, 0.0), 0.7)];
+        suppress_duplicates(&mut frame, &markers, &mut visible, &cfg);
+        assert_eq!((frame[0].status, frame[1].status), (MarkerStatus::Detected, MarkerStatus::NotFound));
+
+        // +0.1 is not enough against the 0.15 incumbent bonus.
+        let mut frame = [found(Matrix3::identity(), 0.8), found(shifted(4.0, 0.0), 0.9)];
+        suppress_duplicates(&mut frame, &markers, &mut visible, &cfg);
+        assert_eq!((frame[0].status, frame[1].status), (MarkerStatus::Detected, MarkerStatus::NotFound));
+
+        // +0.2 wins.
+        let mut frame = [found(Matrix3::identity(), 0.8), found(shifted(4.0, 0.0), 1.0)];
+        suppress_duplicates(&mut frame, &markers, &mut visible, &cfg);
+        assert_eq!((frame[0].status, frame[1].status), (MarkerStatus::NotFound, MarkerStatus::Detected));
+        assert_eq!(visible, [false, true]);
+    }
+
+    #[test]
+    fn side_by_side_targets_are_both_kept() {
+        let markers = [marker(100, 100), marker(100, 100)];
+        let mut results = [found(Matrix3::identity(), 0.7), found(shifted(200.0, 0.0), 0.7)];
+        let mut visible = [false, false];
+        suppress_duplicates(
+            &mut results,
+            &markers,
+            &mut visible,
+            &DuplicateConfig::default(),
+        );
+        assert_eq!(results[0].status, MarkerStatus::Detected);
+        assert_eq!(results[1].status, MarkerStatus::Detected);
+    }
+
+    #[test]
+    fn very_different_scale_is_not_a_duplicate() {
+        // Same top-left corner, but the second marker projects 4x larger:
+        // a small picture embedded in a poster is a different target.
+        let markers = [marker(100, 100), marker(400, 400)];
+        let mut results = [found(Matrix3::identity(), 0.7), found(Matrix3::identity(), 0.7)];
+        let mut visible = [false, false];
+        suppress_duplicates(
+            &mut results,
+            &markers,
+            &mut visible,
+            &DuplicateConfig::default(),
+        );
+        assert_eq!(results[0].status, MarkerStatus::Detected);
+        assert_eq!(results[1].status, MarkerStatus::Detected);
+    }
+
+    #[test]
+    fn disabled_suppression_reports_everything() {
+        let markers = [marker(100, 100), marker(100, 100)];
+        let mut results = [found(Matrix3::identity(), 0.7), found(shifted(2.0, 0.0), 0.7)];
+        let mut visible = [false, false];
+        let cfg = DuplicateConfig { enabled: false, ..DuplicateConfig::default() };
+        suppress_duplicates(&mut results, &markers, &mut visible, &cfg);
+        assert_eq!(results[0].status, MarkerStatus::Detected);
+        assert_eq!(results[1].status, MarkerStatus::Detected);
     }
 }
 
