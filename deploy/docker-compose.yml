@@ -2,7 +2,7 @@
 # 用法：cp .env.example .env && docker compose up -d
 services:
   ar-portrait:
-    image: ghcr.io/dimerry/ar-portrait:${AR_VERSION:-0.2.17}
+    image: ghcr.io/dimerry/ar-portrait:${AR_VERSION:-0.3.0}
     container_name: ar-portrait
     restart: unless-stopped
     ports:
