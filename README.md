@@ -1,19 +1,18 @@
 # AR Portrait
 
-把纸质照片变成动态影像的家庭 AR 相册。上传照片与视频，排版打印成 4×6 实体照片，用设备端客户端（推荐 PhotonCamera-ar-portrait，或历史 ar-portrait-Android 1.3.0）对准照片即可看到照片「活」起来。
+把纸质照片变成动态影像的家庭 AR 相册。上传照片与视频，排版打印成实体照片，用设备端（本项目自带 web 端，android推荐 PhotonCamera-ar-portrait）对准照片即可看到照片「动」起来。
 
 服务端是单个 Rust 二进制：axum 提供 API，Leptos（CSR/WASM）提供 Web 界面，SQLite 存元数据，Docker 单容器交付。
 
 ## 相关项目
 
-本仓库是服务端 + Web 管理端，覆盖账号、作品、媒体、打印、家庭、分享与客户端分发。Web 端内置全屏扫描：浏览器摄像头采集 → TraceAR 图像跟踪 → 用 homography 把关联视频原位贴到实体照片上；iOS/Android 浏览器可用，SDK 约 95 KiB。设备端客户端仍提供更稳的连续跟踪与性能，本服务通过 `/api/v1`、`/api/app/*` 把素材、匹配与分发能力开放给包括 PhotonCamera-ar-portrait、ar-portrait-Android 在内的任何客户端。
+本仓库是服务端 + Web 管理端，覆盖账号、作品、媒体、打印、家庭、分享与客户端分发。Web 端内置全屏扫描：浏览器摄像头采集 → TraceAR 图像跟踪 → 用 homography 把关联视频原位贴到实体照片上；iOS/Android 浏览器可用，SDK 约 95 KiB。设备端客户端提供更稳的连续跟踪与性能，本服务通过 `/api/v1`、`/api/app/*` 把素材、匹配与分发能力开放给包括 PhotonCamera-ar-portrait、ar-portrait-Android 在内的任何客户端。
 
-- [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)：**后续推荐的 Android 客户端**。基于 Camera2，可探测公开与厂商隐藏相机 ID，直接切换超广角/主摄/长焦；包体明显更大，功能更多（LUT/色彩配方、不限张数高速连拍、多帧合成/超分辨率、多厂商动态照片、AI 虚化、幻影模式、AI 仿色、TraceAR 扫描/叠加）。
-- [ar-portrait-Android](https://github.com/Dimerry/ar-portrait-Android)：历史 Android 客户端。`main` 1.3.0 是**最后一个版本**，基于 CameraX，连接本服务后获得云端素材库、家庭、回收站、打印等功能；`offline` 1.3.0 起只做有限维护，是纯本地版本，不依赖本服务。
+- [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)：**后续推荐的 Android 客户端**。通过对 PhotonCamera 非官方修改而来，基于 Camera2，可探测厂商公开与隐藏相机 ID，直接切换超广角/主摄/长焦；包体明显更大，功能更多（LUT/色彩配方、不限张数高速连拍、多帧合成/超分辨率、多厂商动态照片、AI 虚化、幻影模式、AI 仿色、TraceAR 扫描/叠加）。
+- [ar-portrait-Android](https://github.com/Dimerry/ar-portrait-Android)：历史 Android 客户端。`main` 1.3.0 是**最后一个版本**，基于 CameraX，连接本服务后获得云端素材库、家庭、回收站、打印等功能，两者详细对比见 [Android 客户端版本比较](https://github.com/Dimerry/ar-portrait-Android#客户端版本比较)。；`offline` 1.3.0 起只做有限维护，是纯本地版本，不依赖也不能连接本服务。
 
-> **Android 客户端状态（2026-12）**：`ar-portrait-Android` 主线已收尾，后续与 ar-portrait 配合使用请选 [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)。两者详细对比见 [Android 客户端版本比较](https://github.com/Dimerry/ar-portrait-Android#客户端版本比较)。
 
-两个仓库独立开发、独立发版，代码不混放：本仓库不含 Android 客户端代码，Android 仓库也不含本服务端与 Web 前端；Web 前端只在 `web/`，不是 Android 项目的一部分。
+各仓库独立开发、独立发版，代码不混放：本仓库不含 Android 客户端代码，Android 仓库也不含本服务端与 Web 前端；Web 前端只在 `web/`，不是 Android 项目的一部分。
 
 ---
 
@@ -281,10 +280,7 @@ Android 客户端默认从 GitHub Releases 更新。自建迭代时：把 APK �
 
 ## 已知问题
 
-> 本节写在 `main` 上，说明**实验分支（`experimental`）已修复、但主线尚未包含**的问题，以及主线当前仍存在的已知限制。
-> 约定：代码改动一律先提交、推送到 `experimental` 并验证，`main` 只通过合并实验分支更新；
-> 实验分支每修好一个影响主线用户的问题，就立即在本节「实验分支已修复」补一行（问题、影响、修复对应的实验版本如 `0.2.17-exp1` 或提交），
-> 随实验分支合入 `main` 后再移除。README 等纯文档更新可直接提交到 `main`（不算代码改动）。
+> **实验分支（`experimental`）已修复、但主线尚未包含**的问题，以及主线当前仍存在的已知限制。
 
 ### 尚未修复 / 已知限制
 
@@ -296,13 +292,34 @@ Android 客户端默认从 GitHub Releases 更新。自建迭代时：把 APK �
 
 ### 实验分支已修复、主线尚未包含
 
-当前 `main` 与 `experimental` 的代码一致，暂无领先主线的修复。
-
-以后每修一项按下面格式追加，合入 `main` 后删除该行：
-
 | 问题 | 影响 | 修复（实验构件 / 提交） |
 |---|---|---|
-| <问题描述> | <触发条件 / 影响范围> | `0.2.17-exp<N>` / `<提交>` |
+| 成员没有自己的账号入口；自己的行仍显示删除/禁用/角色控件 | 普通成员无法改用户名、显示名、密码；管理员删除自己会被后端拒绝但按钮仍可见 | `0.2.18-exp1` / `12b6a7c` |
+| 部署模板默认以 uid 10001 运行，但 bind mount 的 `./data` 由 root 创建；内置 CUPS 需要 root；只映射 8090；版本号 0.2.16/0.2.15 落后主线 | 新部署可能起不来、打不了印、HTTPS 8091 从宿主机访问不到 | `0.2.18-exp15` / `ad8e31e` |
+| 备份下载先 `tokio::fs::read` 整个文件再回包 | 大库备份下载可能把进程内存打满并 abort | `0.2.18-exp15` / `ad8e31e` |
+| 创建无视频作品入队的 probe 晚于补挂视频执行时，会无条件把 `processing` 改回 `ready` 并写入视频宽高 | 转码产物被丢弃，作品停在未转码原片、尺寸错误；并发补视频时偶发 | `0.2.18-exp15` / `ad8e31e` |
+| 清空回收站的管理员文案写“所有成员”，后端只删管理员自己；拼版任务删除成员照片后 `transforms` 不重算；活动 CUPS 任务随行删除；tracear 缓存不清理 | 用户以为清空全部但成员回收站还在；拼版后续照片套错微调、打印任务失跟踪 | `0.2.18-exp15` / `ad8e31e` |
+| 普通成员的打印机列表清空 host 后，前端仍拼出 `:631` | 打印对话框显示假地址 | `0.2.18-exp15` / `ad8e31e` |
+| 家庭 viewer 打开共享作品详情时仍显示申请打印/重命名/分享/添加视频/移入回收站 | 点击后才 403，误以为可用 | `0.2.18-exp15` / `ad8e31e` |
+| 成员照片管理请求 `pageSize=1000` 被后端钳到 100；家庭相册 500、打印队列 100、分享管理 500 等列表静默截断 | 超过上限的照片/任务看不到且无提示 | `0.2.18-exp15` / `ad8e31e` |
+| 多选上限写死 9，1 寸证件照模板有 12 个位置 | 1 寸证件照最多只能选 9 张 | `0.2.18-exp15` / `ad8e31e` |
+| 编辑打印任务时选“跟随默认”发 `printerId: null`，serde 无法与字段缺省区分 | 旧打印机保留，“跟随默认”无效 | `0.2.18-exp15` / `ad8e31e` |
+| `GET /printers/{id}/capabilities` 会执行 `lpadmin`/`cupsaccept`/`cupsenable` 建队列，且普通成员可触发 | 读接口有 20s+ 副作用，打开打印预览即可占住 CUPS | `0.2.18-exp15` / `ad8e31e` |
+| 镜像内 `AR_DB_CACHE_MB=512` 与代码默认和文档的 64 冲突 | 小内存 NAS 上 24 连接页缓存有 OOM 风险 | `0.2.18-exp15` / `ad8e31e` |
+| 动态照片抽取在 async handler 里整段读入 64 MB 并逐字节倒扫，ffprobe 无超时 | 并发上传占满 worker、抬高内存峰值，畸形文件可能挂住请求 | `0.2.18-exp15` / `ad8e31e` |
+| Web 扫描单次目标上限 100 | 带视频作品超过 100 个时后面的目标扫不到 | `0.2.18-exp15` / `ad8e31e`（上限改为 200） |
+| 非法 `?subnet=` 静默回退全量扫描 | 填错网段时仍扫最多 6 个 /24、无任何提示 | `0.2.18-exp15` / `6d2aae9` |
+| 首次启动用 `trim()` 判断管理员口令长度却存原串；legacy DB 先搬主库再搬 WAL/SHM | 带首尾空白的口令入库与输入不一致；迁移中途崩溃可能遗留旧 WAL | `0.2.18-exp15` / `6d2aae9` |
+| `marker.html` 打印提示仍只让确认 `AR_PRINTER_HOST`；前端未构建页仍教旧 trunk 流程 | 用户找不到 Web 打印机管理入口；按提示构建的产物路径不对 | `0.2.18-exp15` / `6d2aae9` |
+| 目标图打印页/PNG/`variant=marker`/`target_name` 仍存在 | 主线仍能打开 `/marker/{id}`、生成/打印目标图 | `0.2.18-exp16` / `ed9fa0a`（整链移除，含迁移 0023） |
+| `taken_at` 混合时区按文本排序、更新接口不校验 | 跨时区作品错序，更新可写任意字符串 | `0.2.18-exp16` / `ed9fa0a`（统一 UTC + `datetime()` 排序） |
+| 过期会话/作业/审计/tmp 无回收；概览把过期会话算活动；备份无保留 | 数据长期增长，备份堆满磁盘 | `0.2.18-exp16` / `ed9fa0a`（janitor 回收 + 备份留 10 份） |
+| 分享 meta GET 每次 +1，刷新/预取消耗次数 | 分享链接很快耗尽 `max_uses` | `0.2.18-exp16` / `ed9fa0a`（grant cookie 去重、预取不计数） |
+| 字体目录硬编码、前端硬编码字体列表 | 自定义镜像/本地运行选到缺失字体才 400 | `0.2.18-exp16` / `ed9fa0a`（`AR_FONT_DIR` + `/border-fonts`） |
+| marker 缓存 v1、空文件返回 206 bytes 0-0/0、重启自动重排 submitted 打印 | EXIF 修复前旧 marker 复用；空文件语义非法；可能重复出纸 | `0.2.18-exp16` / `ed9fa0a`（v2、200/416、失败待人工确认） |
+| 登录时间侧信道、users 里同步跑 Argon2、取消默认打印机被立刻设回 | 可探测账号是否存在；阻塞 worker；取消默认无效 | `0.2.18-exp16` / `ed9fa0a` |
+| toast 闭包泄漏；兜底构建丢主题；暗色排序弹层白底；窄屏四控件一行；扫描控制层默认可见 | 长时间使用内存涨、主题失效、暗色刺眼、滑块难操作、与 README 不符 | `0.2.18-exp16` / `ed9fa0a` |
+| compose 未透传多数调优参数 | README 小内存调优表在模板里配不上 | `0.2.18-exp16` / `ed9fa0a` |
 
 ### 想先试最新功能与修复？可以基于实验分支自行构建
 
