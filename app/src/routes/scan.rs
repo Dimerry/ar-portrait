@@ -17,7 +17,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::AppState;
 
 /// Web 扫描编译目标图的长边（与 web/scan-tracear.js 的 compileImage(..., 512) 保持一致）。
-const TRACEAR_MAX_SIDE: u32 = 512;
+pub(crate) const TRACEAR_MAX_SIDE: u32 = 512;
 const TRACEAR_MARKER_MAX: u32 = 1024;
 /// marker 编译参数版本：长边/编译器配置变化时递增，旧缓存自动失效。
 const TRACEAR_MARKER_VERSION: &str = "v2";
@@ -262,7 +262,7 @@ fn cache_key(item_id: &str, image_name: &str, max_side: u32) -> String {
     format!("tracear-{item_id}-{short}-s{max_side}-{TRACEAR_MARKER_VERSION}.tracear")
 }
 
-async fn ensure_tracear_marker(
+pub(crate) async fn ensure_tracear_marker(
     st: &AppState,
     item_id: &str,
     image_name: &str,

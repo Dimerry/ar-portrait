@@ -345,6 +345,7 @@ pub async fn public_meta(
         "title": title,
         "imageUrl": format!("/p/{token}/{image}"),
         "videoUrl": video.as_ref().map(|v| format!("/p/{token}/{v}")),
+        "markerUrl": format!("/api/public/shares/{token}/marker"),
         "width": width,
         "height": height,
         "durationMs": duration,
@@ -384,6 +385,36 @@ pub async fn public_file(
         return Err(ApiError::NotFound("文件不存在".into()));
     }
     serve_public(&st, &name, &headers).await
+}
+
+/// 分享页「扫一扫」用的预编译 marker。校验与分享文件相同：
+/// token 有效 + 页面 grant cookie，且作品未删除。
+pub async fn public_marker(
+    State(st): State<AppState>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    let share = resolve(&st, &token).await?;
+    require_grant(&headers, &token, &share.id)?;
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT id, image_name FROM items \
+         WHERE id=?1 AND deleted_at IS NULL AND image_name <> '' LIMIT 1",
+    )
+    .bind(&share.item_id)
+    .fetch_optional(&st.pool)
+    .await?;
+    let Some((id, image_name)) = row else {
+        return Err(ApiError::NotFound("内容已被删除".into()));
+    };
+    let path = crate::routes::scan::ensure_tracear_marker(
+        &st,
+        &id,
+        &image_name,
+        crate::routes::scan::TRACEAR_MAX_SIDE,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(anyhow::anyhow!("TraceAR marker 生成失败：{e}")))?;
+    crate::routes::media::file_response(&path, &headers, "private, max-age=86400").await
 }
 
 /// 分享页 HTML（纯静态壳，数据走 /api/public/shares/{token}）

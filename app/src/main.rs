@@ -203,6 +203,10 @@ async fn main() -> anyhow::Result<()> {
             "/api/public/shares/{token}",
             get(routes::share::public_meta),
         )
+        .route(
+            "/api/public/shares/{token}/marker",
+            get(routes::share::public_marker),
+        )
         .route("/p/{token}/{name}", get(routes::share::public_file))
         // 打印队列：打印机未接入时仅入队（AR_PRINTER_HOST 为空）
         .route("/api/v1/items/{id}/print", post(routes::print::create))

@@ -152,7 +152,7 @@
     hud.append(hb, acts);
     const tip = document.createElement("div");
     tip.className = "tip";
-    tip.textContent = "正在编译照片…";
+    tip.textContent = "正在准备照片…";
     box.append(hud, tip);
     document.body.appendChild(box);
 
@@ -176,13 +176,33 @@
     close.onclick = cleanup;
 
     (async () => {
-      const [sdk, compiler] = await Promise.all([
-        import("/next/tracear/index.js"),
-        import("/next/tracear/compiler.js"),
-      ]);
-      const img = await fetch(meta.imageUrl + (meta.imageUrl.indexOf("?") >= 0 ? "&" : "?") + "w=1024", { credentials: "same-origin" });
-      if (!img.ok) throw new Error("照片加载失败");
-      const compiled = await compiler.compileImage(await img.blob(), 512);
+      const sdk = await import("/next/tracear/index.js");
+      // 优先用服务端预编译的 marker；旧服务端没有 markerUrl 时才在浏览器里编译。
+      let compiled = null;
+      if (meta.markerUrl) {
+        try {
+          const mr = await fetch(meta.markerUrl, { credentials: "same-origin" });
+          if (mr.ok) {
+            const data = new Uint8Array(await mr.arrayBuffer());
+            let mw = 0, mh = 0;
+            // marker header: "TRCR" + ver(u32) + width(u32) + height(u32) + ...
+            if (data.length >= 16) {
+              const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+              mw = dv.getUint32(8, true);
+              mh = dv.getUint32(12, true);
+            }
+            if (data.length) compiled = { data, width: mw || 1, height: mh || 1 };
+          }
+        } catch (e) {
+          console.warn("marker fetch failed", e);
+        }
+      }
+      if (!compiled) {
+        const compiler = await import("/next/tracear/compiler.js");
+        const img = await fetch(meta.imageUrl + (meta.imageUrl.indexOf("?") >= 0 ? "&" : "?") + "w=1024", { credentials: "same-origin" });
+        if (!img.ok) throw new Error("照片加载失败");
+        compiled = await compiler.compileImage(await img.blob(), 512);
+      }
       if (!compiled || !compiled.data || !compiled.data.length) throw new Error("照片编译失败");
 
       tracker = await sdk.Tracear.create({
