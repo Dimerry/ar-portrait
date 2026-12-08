@@ -60,12 +60,92 @@ pub struct DetectSchedule {
     /// runs at all until it is lost — the cheapest and steadiest mode, and
     /// the right one for "one photo plays at a time" products.
     pub max_tracked: usize,
+    /// Max recently-lost (priority) detection attempts per frame. Priority
+    /// targets rotate round-robin within this cap, independent of
+    /// `max_per_frame`, so a burst of losses cannot turn every frame into a
+    /// full-budget detection spike. 0 disables priority retries.
+    /// [Photon patch: added for fair priority scheduling.]
+    pub priority_attempts: usize,
 }
 
 impl Default for DetectSchedule {
     fn default() -> Self {
-        Self { max_per_frame: 2, priority_frames: 30, cold_scan_interval: 10, max_tracked: 0 }
+        Self {
+            max_per_frame: 2,
+            priority_frames: 30,
+            cold_scan_interval: 10,
+            max_tracked: 0,
+            priority_attempts: 2,
+        }
     }
+}
+
+/// Picks the markers to attempt full detection on this frame.
+///
+/// Recently lost markers (`lost_age <= priority_frames`) rotate from
+/// `priority_cursor` with at most `priority_attempts` attempts, so every
+/// recent target gets a turn instead of the lowest index always winning the
+/// budget. The remaining budget continues the cold round-robin from
+/// `detect_cursor`.
+///
+/// `present[i]` marks markers that already have a result this frame.
+/// Returns `(attempts, next_priority_cursor, next_detect_cursor)`.
+///
+/// [Photon patch: extracted from `Pipeline::process` so the scheduling policy
+/// is unit-testable without images or JNI.]
+fn select_attempts(
+    present: &[bool],
+    lost_age: &[u32],
+    schedule: &DetectSchedule,
+    budget: usize,
+    priority_cursor: usize,
+    detect_cursor: usize,
+    cold_scan: bool,
+) -> (Vec<usize>, usize, usize) {
+    let n = present.len().min(lost_age.len());
+    let mut attempts = Vec::new();
+    let mut budget = budget;
+
+    // Priority targets: rotate so a large recently-lost set is served fairly.
+    let mut tried = 0usize;
+    let mut priority_span = 0usize;
+    for k in 0..n {
+        if budget == 0 || tried >= schedule.priority_attempts {
+            break;
+        }
+        let i = (priority_cursor + k) % n;
+        if !present[i] && lost_age[i] <= schedule.priority_frames {
+            attempts.push(i);
+            budget -= 1;
+            tried += 1;
+            priority_span = k + 1;
+        }
+    }
+    let next_priority = if n == 0 {
+        0
+    } else {
+        (priority_cursor + priority_span) % n
+    };
+
+    // Cold targets: unchanged upstream round-robin over the remaining budget.
+    let mut next_detect = detect_cursor;
+    if n > 0 && cold_scan {
+        let mut advanced = 0usize;
+        for k in 0..n {
+            if budget == 0 {
+                break;
+            }
+            let i = (detect_cursor + k) % n;
+            if !present[i] && lost_age[i] > schedule.priority_frames {
+                attempts.push(i);
+                budget -= 1;
+                advanced = k + 1;
+            }
+        }
+        next_detect = (detect_cursor + advanced) % n;
+    }
+
+    (attempts, next_priority, next_detect)
 }
 
 /// Sentinel for "never found / long lost" — always outside the priority window.
@@ -82,6 +162,9 @@ pub struct Pipeline {
     lost_age: Vec<u32>,
     /// Round-robin cursor over long-lost markers.
     detect_cursor: usize,
+    /// Round-robin cursor over recently lost (priority) markers.
+    /// [Photon patch: fair priority scheduling.]
+    priority_cursor: usize,
     /// Frames processed so far (drives the cold-scan cadence).
     frame_index: u64,
     /// Diagnostic: marker indices that attempted full detection last frame.
@@ -98,6 +181,7 @@ impl Pipeline {
             states: Vec::new(),
             lost_age: Vec::new(),
             detect_cursor: 0,
+            priority_cursor: 0,
             frame_index: 0,
             last_detect_indices: Vec::new(),
         }
@@ -127,6 +211,7 @@ impl Pipeline {
             *a = LOST_AGE_COLD;
         }
         self.detect_cursor = 0;
+        self.priority_cursor = 0;
         self.frame_index = 0;
     }
 
@@ -219,10 +304,11 @@ impl Pipeline {
         }
 
         // Pass 2: pick which lost markers get a detection attempt this frame.
-        // Priority: recently lost (same-frame recovery keeps a briefly-occluded
-        // target from visibly dropping), then round-robin over the cold ones.
-        // While something is tracked, cold scans run only on cadence frames so
-        // the worker's per-frame cost — and thus the measurement cadence —
+        // Priority: recently lost targets (same-frame recovery keeps a briefly
+        // occluded target from visibly dropping) rotate round-robin so every
+        // recent target gets retried, not just the lowest indices; the rest of
+        // the budget round-robins over cold ones. While something is tracked,
+        // cold scans run only on cadence frames so the worker's per-frame cost
         // stays even; while nothing is tracked, every frame scans (acquire
         // phase). A full tracked-slot set (max_tracked) suppresses detection
         // entirely.
@@ -231,32 +317,19 @@ impl Pipeline {
         let interval = self.schedule.cold_scan_interval.max(1);
         let cold_scan = tracked_count == 0 || self.frame_index % interval == 0;
         self.frame_index += 1;
-        let mut budget = if slots_full { 0 } else { self.schedule.max_per_frame };
-        let mut attempts: Vec<usize> = Vec::new();
-        for i in 0..n {
-            if budget == 0 {
-                break;
-            }
-            if out[i].is_none() && self.lost_age[i] <= self.schedule.priority_frames {
-                attempts.push(i);
-                budget -= 1;
-            }
-        }
-        if n > 0 && cold_scan {
-            let mut advanced = 0;
-            for k in 0..n {
-                if budget == 0 {
-                    break;
-                }
-                let i = (self.detect_cursor + k) % n;
-                if out[i].is_none() && self.lost_age[i] > self.schedule.priority_frames {
-                    attempts.push(i);
-                    budget -= 1;
-                    advanced = k + 1;
-                }
-            }
-            self.detect_cursor = (self.detect_cursor + advanced) % n;
-        }
+        let budget = if slots_full { 0 } else { self.schedule.max_per_frame };
+        let present: Vec<bool> = out.iter().map(|r| r.is_some()).collect();
+        let (attempts, next_priority, next_detect) = select_attempts(
+            &present,
+            &self.lost_age,
+            &self.schedule,
+            budget,
+            self.priority_cursor,
+            self.detect_cursor,
+            cold_scan,
+        );
+        self.priority_cursor = next_priority;
+        self.detect_cursor = next_detect;
 
         // Pass 3: run the attempts against one shared feature extraction.
         // Acquisitions count toward max_tracked as they land, so an exclusive
@@ -295,5 +368,93 @@ impl Pipeline {
                 })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod schedule_tests {
+    use super::*;
+
+    fn schedule(priority_attempts: usize) -> DetectSchedule {
+        DetectSchedule {
+            priority_attempts,
+            ..DetectSchedule::default()
+        }
+    }
+
+    #[test]
+    fn priority_targets_rotate_under_tight_budget() {
+        let lost = [1u32, 1, 1];
+        let present = [false; 3];
+        let schedule = schedule(1);
+        let mut cursor = 0usize;
+        let mut hits = [0usize; 3];
+        for _ in 0..3 {
+            let (attempts, next, _) =
+                select_attempts(&present, &lost, &schedule, 1, cursor, 0, false);
+            assert_eq!(attempts.len(), 1);
+            hits[attempts[0]] += 1;
+            cursor = next;
+        }
+        assert_eq!(hits, [1, 1, 1], "每个近期丢失目标都应轮到一次");
+    }
+
+    #[test]
+    fn priority_is_capped_independently_of_budget() {
+        let lost = [1u32; 10];
+        let present = [false; 10];
+        let (attempts, _, _) = select_attempts(&present, &lost, &schedule(2), 8, 0, 0, false);
+        assert_eq!(attempts.len(), 2);
+    }
+
+    #[test]
+    fn priority_runs_before_cold_targets() {
+        let lost = [40u32, 2]; // 0 = cold, 1 = recently lost
+        let present = [false; 2];
+        let (attempts, _, next_detect) =
+            select_attempts(&present, &lost, &schedule(1), 2, 0, 0, true);
+        assert_eq!(attempts[0], 1, "近期丢失目标优先");
+        assert_eq!(attempts[1], 0, "剩余预算仍给冷门目标");
+        assert_eq!(next_detect, 1);
+    }
+
+    #[test]
+    fn cold_round_robin_is_unchanged_without_priority_targets() {
+        let lost = [40u32; 3];
+        let present = [false; 3];
+        let schedule = schedule(2);
+        let mut detect = 0usize;
+        let mut order = Vec::new();
+        for _ in 0..6 {
+            let (attempts, _, next) =
+                select_attempts(&present, &lost, &schedule, 1, 0, detect, true);
+            order.push(attempts[0]);
+            detect = next;
+        }
+        assert_eq!(order, vec![0, 1, 2, 0, 1, 2]);
+    }
+
+    #[test]
+    fn present_markers_are_never_attempted() {
+        let lost = [1u32, 1, 1];
+        let present = [false, true, false];
+        let (attempts, _, _) = select_attempts(&present, &lost, &schedule(2), 8, 0, 0, false);
+        assert!(!attempts.contains(&1));
+    }
+
+    #[test]
+    fn priority_window_boundary_is_inclusive() {
+        let lost = [30u32, 31];
+        let present = [false; 2];
+        let (attempts, _, _) = select_attempts(&present, &lost, &schedule(1), 1, 0, 0, false);
+        assert_eq!(attempts, vec![0]);
+    }
+
+    #[test]
+    fn zero_priority_cap_disables_priority_retries() {
+        let lost = [1u32, 1];
+        let present = [false; 2];
+        let (attempts, _, _) = select_attempts(&present, &lost, &schedule(0), 4, 0, 0, false);
+        assert!(attempts.is_empty());
     }
 }
