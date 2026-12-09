@@ -923,7 +923,7 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
                         match (playing, thumb_src.clone()) {
                             (true, Some(src)) => view! {
                                 <video src=src autoplay=true muted=true controls=true playsinline=true
-                                    style="width:100%;height:100%;object-fit:cover;display:block;"/>
+                                    style="width:100%;height:100%;object-fit:contain;display:block;"/>
                             }.into_any(),
                             _ => view! { <img src=thumb_img.clone() loading="lazy" alt=""/> }.into_any(),
                         }
@@ -3255,11 +3255,11 @@ fn MemberPhotoRow(
                 {match video.clone() {
                     Some(src) => view! {
                         <video src=src controls=true poster=img.clone()
-                            style="width:100%;height:100%;object-fit:cover;display:block;"></video>
+                            style="width:100%;height:100%;object-fit:contain;display:block;"></video>
                     }.into_any(),
                     None => view! {
                         <img src=img.clone() alt="" loading="lazy"
-                            style="width:100%;height:100%;object-fit:cover;display:block;"/>
+                            style="width:100%;height:100%;object-fit:contain;display:block;"/>
                     }.into_any(),
                 }}
             </div>
