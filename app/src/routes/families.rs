@@ -252,6 +252,64 @@ pub async fn remove_member(
     Ok(Json(json!({ "ok": true })))
 }
 
+/// 成员主动退出家庭。创建者不能退出（只能解散）。
+/// 退出时把本人添加到家庭相册的作品移出家庭（不删除作品本身）。
+pub async fn leave(
+    State(st): State<AppState>,
+    user: AuthUser,
+    headers: HeaderMap,
+    Path(family_id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    auth::check_csrf(&user, &headers)?;
+    let role = role_of(&st.pool, &family_id, &user)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("家庭不存在或不是成员".into()))?;
+    if role == "owner" {
+        return Err(ApiError::BadRequest(
+            "创建者不能退出家庭，只能解散家庭".into(),
+        ));
+    }
+    let ts = now();
+    let mut tx = st.pool.begin().await?;
+    let item_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT item_id FROM family_album WHERE family_id=?1 AND added_by=?2",
+    )
+    .bind(&family_id)
+    .bind(&user.id)
+    .fetch_all(&mut *tx)
+    .await?;
+    for item_id in &item_ids {
+        sqlx::query("DELETE FROM family_album WHERE family_id=?1 AND item_id=?2")
+            .bind(&family_id)
+            .bind(item_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE items SET family_id=NULL, updated_at=?3 WHERE id=?1 AND family_id=?2")
+            .bind(item_id)
+            .bind(&family_id)
+            .bind(&ts)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("DELETE FROM family_members WHERE family_id=?1 AND user_id=?2")
+        .bind(&family_id)
+        .bind(&user.id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    crate::routes::auth::audit(
+        &st,
+        Some(&user.id),
+        Some(&user.username),
+        "family.leave",
+        "",
+    )
+    .await;
+    Ok(Json(
+        json!({ "ok": true, "removedItems": item_ids.len() }),
+    ))
+}
+
 /// 把作品挂到指定家庭：先清掉其它家庭的 family_album 行，再写当前家庭，
 /// 并同步 `items.family_id`。家庭相册 / 列表 / 媒体鉴权都依赖这一个入口。
 pub(crate) async fn attach_item(
@@ -293,11 +351,12 @@ pub async fn add_item(
     Json(body): Json<AddItem>,
 ) -> ApiResult<Json<serde_json::Value>> {
     auth::check_csrf(&user, &headers)?;
-    let role = role_of(&st.pool, &family_id, &user)
-        .await?
-        .ok_or_else(|| ApiError::NotFound("家庭不存在或无权限".into()))?;
-    if !can_write(&role) {
-        return Err(ApiError::Forbidden);
+    // 任何家庭成员都能添加自己的作品；只读成员也只限自己的作品
+    // （下面的 owner_id 校验仍然生效）。管理员可以向任意家庭添加，
+    // 添加自己的照片时会自动成为成员。
+    let role = role_of(&st.pool, &family_id, &user).await?;
+    if role.is_none() && !user.is_admin() {
+        return Err(ApiError::NotFound("家庭不存在或无权限".into()));
     }
 
     let owned: Option<i64> =
@@ -341,7 +400,13 @@ pub async fn remove_item(
     let role = role_of(&st.pool, &family_id, &user)
         .await?
         .ok_or_else(|| ApiError::NotFound("家庭不存在或无权限".into()))?;
-    if !can_write(&role) {
+    let item_owner: Option<String> =
+        sqlx::query_scalar("SELECT owner_id FROM items WHERE id=?1")
+            .bind(&item_id)
+            .fetch_optional(&st.pool)
+            .await?;
+    // 创建者/可读写成员管理全部作品；只读成员只能移出自己的作品。
+    if !can_write(&role) && item_owner.as_deref() != Some(user.id.as_str()) {
         return Err(ApiError::Forbidden);
     }
     let mut tx = st.pool.begin().await?;

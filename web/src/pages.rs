@@ -1268,6 +1268,8 @@ pub fn FamiliesPage(ctx: Ctx) -> impl IntoView {
                     let name = f.name.clone();
                     let can_manage = is_admin || f.role == "owner";
                     let can_write = can_manage || f.role == "editor";
+                    // 只读成员也能添加/移出自己的作品
+                    let can_add_items = can_write || f.role == "viewer";
                     let subtitle = format!(
                         "{} 位成员 · {} 件作品 · 我：{}",
                         f.member_count, f.item_count, f.role_text()
@@ -1365,7 +1367,7 @@ pub fn FamiliesPage(ctx: Ctx) -> impl IntoView {
                                         }).collect_view()}
                                     </div>
 
-                                    {can_write.then(|| view! {
+                                    {can_add_items.then(|| view! {
                                         <div class="row">
                                             <button class="btn primary" on:click=open_browse>"浏览"</button>
                                             <span class="muted small">{move || format!("已选 {} 件", browse_picked.get().len())}</span>
@@ -1411,15 +1413,16 @@ pub fn FamiliesPage(ctx: Ctx) -> impl IntoView {
                                             </div>
                                         </div>
                                     </Show>
-                                    <p class="muted small">"创建者与可编辑成员可以加入或移出作品；只读成员仅能查看。"</p>
+                                    <p class="muted small">"创建者与可读写成员可以管理全部作品；只读成员仅能添加和移出自己的作品。"</p>
 
                                     <div class="sub-title">"成员"</div>
                                     {move || members.get().into_iter().map(|m| {
                                         let mid = m.user_id.clone();
                                         let fid2 = open_id.get();
+                                        let fid_leave = fid2.clone();
                                         let role_text = match m.role.as_str() {
                                             "owner" => "创建者",
-                                            "editor" => "可编辑",
+                                            "editor" => "可读写",
                                             _ => "只读",
                                         };
                                         let is_owner = m.role == "owner";
@@ -1445,6 +1448,29 @@ pub fn FamiliesPage(ctx: Ctx) -> impl IntoView {
                                                             });
                                                         }>"移出"</button>
                                                     })}
+                                                    {(is_self && !is_owner).then(|| view! {
+                                                        <button class="btn danger" on:click=move |_| {
+                                                            if !window()
+                                                                .confirm_with_message("退出家庭？你添加到家庭相册的照片会移出家庭。")
+                                                                .unwrap_or(false)
+                                                            {
+                                                                return;
+                                                            }
+                                                            let fid = fid_leave.clone();
+                                                            spawn_local(async move {
+                                                                match api::post_empty::<serde_json::Value>(
+                                                                    &format!("/api/v1/families/{fid}/leave"),
+                                                                ).await {
+                                                                    Ok(_) => {
+                                                                        toast(ctx, "已退出家庭");
+                                                                        open_id.set(String::new());
+                                                                        reload();
+                                                                    }
+                                                                    Err(e) => fail(ctx, e),
+                                                                }
+                                                            });
+                                                        }>"退出家庭"</button>
+                                                    })}
                                                 </div>
                                             </div>
                                         }
@@ -1464,8 +1490,24 @@ pub fn FamiliesPage(ctx: Ctx) -> impl IntoView {
                                                             m_user.set(v);
                                                         }>
                                                             <option value="">"— 选择用户 —"</option>
-                                                            {move || users.get().into_iter().map(|u| {
-                                                                let label = format!("{} (@{})", u.username, u.role);
+                                                            {move || users.get().into_iter().filter(|u| {
+                                                                // 已是读写成员（创建者/可读写）不再出现在添加列表；
+                                                                // 只读成员保留，添加后由后端升级为可读写。
+                                                                let role = members.get().iter()
+                                                                    .find(|m| m.user_id == u.id)
+                                                                    .map(|m| m.role.clone())
+                                                                    .unwrap_or_default();
+                                                                !matches!(role.as_str(), "owner" | "editor")
+                                                            }).map(|u| {
+                                                                let mem_role = members.get().iter()
+                                                                    .find(|m| m.user_id == u.id)
+                                                                    .map(|m| m.role.clone())
+                                                                    .unwrap_or_default();
+                                                                let label = if mem_role == "viewer" {
+                                                                    format!("{} (@{}) · 只读，可升级", u.username, u.role)
+                                                                } else {
+                                                                    format!("{} (@{})", u.username, u.role)
+                                                                };
                                                                 view! { <option value=u.username.clone()>{label}</option> }
                                                             }).collect_view()}
                                                         </select>

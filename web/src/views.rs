@@ -1231,32 +1231,47 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
                         })}
                         <Show when=move || !dup_loading.get()>
                             <div class="sub-title">"完全一致"</div>
-                            {move || dup_exact.get().into_iter().map(|g| {
-                                let n = g.len();
-                                view! {
-                                    <div style="margin-bottom:12px;">
-                                        <div class="muted small">{format!("{n} 张完全一致")}</div>
-                                        <div style="display:flex; flex-wrap:wrap; gap:10px; margin-top:6px;">
-                                            {g.into_iter().map(|it| dup_card(it)).collect_view()}
-                                        </div>
-                                    </div>
-                                }
-                            }).collect_view()}
+                            <div style="margin:8px 0 24px;min-height:64px;">
+                                {move || {
+                                    let groups = dup_exact.get();
+                                    if groups.is_empty() {
+                                        view! { <div class="muted small" style="padding:10px 0;">"无"</div> }.into_any()
+                                    } else {
+                                        groups.into_iter().map(|g| {
+                                            let n = g.len();
+                                            view! {
+                                                <div style="margin-bottom:12px;">
+                                                    <div class="muted small">{format!("{n} 张完全一致")}</div>
+                                                    <div style="display:flex; flex-wrap:wrap; gap:10px; margin-top:6px;">
+                                                        {g.into_iter().map(|it| dup_card(it)).collect_view()}
+                                                    </div>
+                                                </div>
+                                            }
+                                        }).collect_view().into_any()
+                                    }
+                                }}
+                            </div>
                             <div class="sub-title">"相似照片"</div>
-                            {move || dup_similar.get().into_iter().map(|g| {
-                                let n = g.len();
-                                view! {
-                                    <div style="margin-bottom:12px;">
-                                        <div class="muted small">{format!("{n} 张相似")}</div>
-                                        <div style="display:flex; flex-wrap:wrap; gap:10px; margin-top:6px;">
-                                            {g.into_iter().map(|it| dup_card(it)).collect_view()}
-                                        </div>
-                                    </div>
-                                }
-                            }).collect_view()}
-                            {move || (dup_exact.get().is_empty() && dup_similar.get().is_empty()).then(|| view! {
-                                <div class="empty">"没有发现重复或相似照片"</div>
-                            })}
+                            <div style="margin:8px 0 24px;min-height:64px;">
+                                {move || {
+                                    let groups = dup_similar.get();
+                                    if groups.is_empty() {
+                                        view! { <div class="muted small" style="padding:10px 0;">"无"</div> }.into_any()
+                                    } else {
+                                        groups.into_iter().map(|g| {
+                                            let n = g.len();
+                                            view! {
+                                                <div style="margin-bottom:12px;">
+                                                    <div class="muted small">{format!("{n} 张相似")}</div>
+                                                    <div style="display:flex; flex-wrap:wrap; gap:10px; margin-top:6px;">
+                                                        {g.into_iter().map(|it| dup_card(it)).collect_view()}
+                                                    </div>
+                                                </div>
+                                            }
+                                        }).collect_view().into_any()
+                                    }
+                                }}
+                            </div>
                         </Show>
                     </div>
                     <div class="panel-head" style="justify-content:flex-end; gap:8px;">

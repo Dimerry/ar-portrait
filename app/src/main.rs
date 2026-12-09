@@ -199,6 +199,10 @@ async fn main() -> anyhow::Result<()> {
             axum::routing::delete(routes::families::remove_member),
         )
         .route(
+            "/api/v1/families/{id}/leave",
+            post(routes::families::leave),
+        )
+        .route(
             "/api/v1/families/{id}/items",
             get(routes::families::items).post(routes::families::add_item),
         )
