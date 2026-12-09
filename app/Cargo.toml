@@ -4,6 +4,7 @@ version = "0.3.1"
 edition = "2021"
 rust-version = "1.80"
 description = "AR Portrait: single-binary AR photo/video studio (axum + Leptos)"
+license = "MIT"
 
 [dependencies]
 axum = { version = "0.8", features = ["macros"] }

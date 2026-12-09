@@ -3,6 +3,7 @@ name = "ar-portrait-web"
 version = "0.3.1"
 edition = "2021"
 description = "AR Portrait 前端（Leptos CSR）"
+license = "MIT"
 
 [dependencies]
 leptos = { version = "0.7", features = ["csr"] }

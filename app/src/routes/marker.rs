@@ -142,7 +142,7 @@ pub(crate) const BORDER_FONTS: &[BorderFontSpec] = &[
     },
     BorderFontSpec {
         id: "eshanbei",
-        label: "峨山碑体",
+        label: "峄山碑篆体",
         file: "eshanbei.ttf",
     },
 ];
