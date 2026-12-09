@@ -193,6 +193,17 @@ pub async fn add_member(
     let Some((uid, display_name)) = target else {
         return Err(ApiError::NotFound("用户不存在".into()));
     };
+    // 管理员可以管理任何家庭，只读对他们没有意义：管理员加入时只有可读写。
+    let target_role: Option<String> =
+        sqlx::query_scalar("SELECT role FROM users WHERE id=?1")
+            .bind(&uid)
+            .fetch_optional(&st.pool)
+            .await?;
+    let want = if target_role.as_deref() == Some("admin") {
+        "editor"
+    } else {
+        want
+    };
     let owner: Option<String> = sqlx::query_scalar("SELECT owner_id FROM families WHERE id=?1")
         .bind(&family_id)
         .fetch_optional(&st.pool)
@@ -302,6 +313,20 @@ pub async fn add_item(
     let ts = now();
     let mut tx = st.pool.begin().await?;
     attach_item(&mut tx, &family_id, &body.item_id, &user.id, &ts).await?;
+    // 管理员把自己的照片加入家庭时，自己也成为该家庭成员（可读写）。
+    // 已有 owner/editor 角色保持不变，viewer 升级为 editor。
+    if user.is_admin() && owned.is_some() {
+        sqlx::query(
+            "INSERT INTO family_members (family_id,user_id,role,joined_at) VALUES (?1,?2,'editor',?3)
+             ON CONFLICT(family_id,user_id) DO UPDATE SET role='editor'
+             WHERE family_members.role='viewer'",
+        )
+        .bind(&family_id)
+        .bind(&user.id)
+        .bind(&ts)
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await?;
     Ok(Json(json!({ "ok": true, "familyId": family_id })))
 }

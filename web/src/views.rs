@@ -711,15 +711,6 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
     let dup_picked = RwSignal::new(Vec::<String>::new());
     // (item id, video URL)：同一时间只保留一个播放器。
     let dup_playing = RwSignal::new(None::<(String, String)>);
-    let dup_video = NodeRef::<html::Video>::new();
-    Effect::new(move |_| {
-        if let Some((_, src)) = dup_playing.get() {
-            if let Some(v) = dup_video.get() {
-                v.set_src(&src);
-                let _ = v.play();
-            }
-        }
-    });
     let dialog = RwSignal::new(None::<PrintDraft>);
     // 相册顶栏「分享链接管理」弹层
     let share_mgmt = RwSignal::new(false);
@@ -908,8 +899,11 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
         let sid = it.id.clone();
         let badge_id = it.id.clone();
         let play_id = it.id.clone();
+        let show_id = it.id.clone();
         let play_src = it.video_name.as_ref().map(|v| format!("/f/{v}"));
+        let thumb_src = play_src.clone();
         let img = format!("/f/{}?w=240", it.image_name);
+        let thumb_img = img.clone();
         let title = it.display_title();
         view! {
             <div class="card" style="width:170px;"
@@ -924,7 +918,16 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
                     dup_picked.set(cur);
                 }>
                 <div class="thumb">
-                    <img src=img loading="lazy" alt=""/>
+                    {move || {
+                        let playing = dup_playing.get().as_ref().map(|(i, _)| i == &show_id).unwrap_or(false);
+                        match (playing, thumb_src.clone()) {
+                            (true, Some(src)) => view! {
+                                <video src=src autoplay=true muted=true controls=true playsinline=true
+                                    style="width:100%;height:100%;object-fit:cover;display:block;"/>
+                            }.into_any(),
+                            _ => view! { <img src=thumb_img.clone() loading="lazy" alt=""/> }.into_any(),
+                        }
+                    }}
                     {play_src.map(|src| {
                         let pid = play_id.clone();
                         view! {
@@ -1223,12 +1226,6 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
                         <button class="btn ghost" on:click=move |_| close_duplicates()>"×"</button>
                     </div>
                     <div class="panel-body" style="max-height:76vh; overflow:auto;">
-                        {move || dup_playing.get().map(|_| view! {
-                            <div style="margin-bottom:12px; background:#000; border-radius:12px; overflow:hidden;">
-                                <video node_ref=dup_video controls=true playsinline=true
-                                    style="width:100%; max-height:42vh; display:block;"/>
-                            </div>
-                        })}
                         {move || dup_loading.get().then(|| view! {
                             <div class="empty">"正在检索本人相册…"</div>
                         })}
@@ -1583,7 +1580,7 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
             <ShareManage ctx=ctx open=share_mgmt/>
         </Show>
         <Show when=move || member_mgmt.get()>
-            <MemberPhotosManage ctx=ctx open=member_mgmt/>
+            <MemberPhotosManage ctx=ctx open=member_mgmt dialog=dialog/>
         </Show>
         <Show when=move || ctx.scan_open.get()>
             <ScanOverlay ctx=ctx/>
@@ -3019,7 +3016,7 @@ fn ShareBox(ctx: Ctx) -> impl IntoView {
 
 /// 管理员专用：按成员分组展示其他成员的照片缩略图；点击进入作品详情。
 #[component]
-fn MemberPhotosManage(ctx: Ctx, open: RwSignal<bool>) -> impl IntoView {
+fn MemberPhotosManage(ctx: Ctx, open: RwSignal<bool>, dialog: RwSignal<Option<PrintDraft>>) -> impl IntoView {
     let rows = RwSignal::new(Vec::<Item>::new());
     let users = RwSignal::new(Vec::<UserRow>::new());
     let loading = RwSignal::new(true);
@@ -3112,38 +3109,187 @@ fn MemberPhotosManage(ctx: Ctx, open: RwSignal<bool>) -> impl IntoView {
                                 .map(|u| if u.display_name.trim().is_empty() { u.username.clone() } else { u.display_name.clone() })
                                 .unwrap_or_else(|| owner_id.chars().take(8).collect());
                             let count = items.len();
+                            let initial = name.chars().next().unwrap_or('?').to_uppercase().to_string();
                             view! {
-                                <div class="sub-title" style="margin-top:16px;">
-                                    {format!("{} · {} 张", name, count)}
+                                <div style="display:flex;align-items:center;gap:12px;margin:22px 0 10px;padding:12px 14px;border:1px solid #e6e8ee;border-radius:14px;background:linear-gradient(135deg,#f7f8fb,#eef2ff);">
+                                    <div style="width:42px;height:42px;flex:none;border-radius:50%;background:#2a6df4;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:17px;">
+                                        {initial}
+                                    </div>
+                                    <div style="min-width:0;">
+                                        <b style="font-size:16px;">{name}</b>
+                                        <div class="muted small">{format!("{count} 张照片")}</div>
+                                    </div>
                                 </div>
-                                <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px;">
-                                    {items.into_iter().map(|it| {
-                                        let item_id = it.id.clone();
-                                        let title = it.display_title();
-                                        let src = format!("/f/{}?w=320", enc(&it.image_name));
-                                        view! {
-                                            <button type="button" title=title
-                                                style="padding:0;border:1px solid #e6e8ee;border-radius:8px;overflow:hidden;background:#0b0d10;cursor:pointer;aspect-ratio:1;"
-                                                on:click=move |_| {
-                                                    // 走详情接口拿权限字段，避免管理员在这里直接套列表项后丢掉按钮。
-                                                    let id = item_id.clone();
-                                                    open.set(false);
-                                                    spawn_local(async move {
-                                                        match api::get::<Item>(&format!("/api/v1/items/{id}")).await {
-                                                            Ok(d) => ctx.detail.set(Some(d)),
-                                                            Err(e) => fail(ctx, e),
-                                                        }
-                                                    });
-                                                }>
-                                                <img src=src alt="" loading="lazy"
-                                                    style="width:100%;height:100%;object-fit:cover;display:block;"/>
-                                            </button>
-                                        }
+                                <div style="display:flex;flex-direction:column;gap:10px;">
+                                    {items.into_iter().map(|it| view! {
+                                        <MemberPhotoRow ctx=ctx it=it dialog=dialog
+                                            on_change=Callback::new(move |_| reload()) />
                                     }).collect_view()}
                                 </div>
                             }
                         }).collect_view()
                     }}
+                </div>
+            </div>
+        </div>
+    }
+}
+
+/// 成员照片管理列表的一行：预览 + 与单张详情一致的信息和操作。
+#[component]
+fn MemberPhotoRow(
+    ctx: Ctx,
+    it: Item,
+    dialog: RwSignal<Option<PrintDraft>>,
+    on_change: Callback<()>,
+) -> impl IntoView {
+    let id_rename = it.id.clone();
+    let id_share = it.id.clone();
+    let id_print = it.id.clone();
+    let id_del = it.id.clone();
+    let id_video = it.id.clone();
+    let img = format!("/f/{}?w=640", it.image_name);
+    let video = it.video_name.clone().map(|v| format!("/f/{v}"));
+    let video_file = it.video_name.clone();
+    let has_video = video_file.is_some();
+    let note = it.note.clone();
+    let title = it.display_title();
+    let title_rename = title.clone();
+    let title_print = title.clone();
+    let image_print = it.image_name.clone();
+    let image_download = it.image_name.clone();
+    let meta = format!(
+        "{} · {}{}",
+        fmt_date(&it.created_at),
+        fmt_size(it.size_bytes),
+        it.width.zip(it.height).map(|(w, h)| format!(" · {w}×{h}")).unwrap_or_default()
+    );
+
+    let do_rename = move |_| {
+        let id = id_rename.clone();
+        let msg = format!("新的作品名称（当前：{title_rename}）");
+        let Some(input) = window().prompt_with_message(&msg).ok().flatten() else { return };
+        let name = input.trim().to_string();
+        if name.is_empty() { toast(ctx, "名称不能为空"); return; }
+        if name.chars().count() > 120 { toast(ctx, "名称最多 120 字"); return; }
+        spawn_local(async move {
+            let body = serde_json::json!({ "title": name });
+            match api::patch::<_, Item>(&format!("/api/v1/items/{id}"), &body).await {
+                Ok(_) => { toast(ctx, "已重命名"); on_change.run(()); }
+                Err(e) => fail(ctx, e),
+            }
+        });
+    };
+    let do_share = move |_| {
+        let id = id_share.clone();
+        spawn_local(async move {
+            let body = serde_json::json!({ "expires_in_hours": 168, "max_uses": 0 });
+            match api::post::<_, ShareResp>(&format!("/api/v1/items/{id}/shares"), &body).await {
+                Ok(r) => ctx.share.set(Some(r)),
+                Err(e) => fail(ctx, e),
+            }
+        });
+    };
+    let do_print = move |_| {
+        let def = ctx.print_defaults.get_untracked();
+        dialog.set(Some(PrintDraft {
+            job_id: None,
+            mode: "photo".into(),
+            items: vec![PrintItemMeta {
+                id: id_print.clone(),
+                title: title_print.clone(),
+                image_name: image_print.clone(),
+            }],
+            copies: 1,
+            paper: if def.print_media_default.is_empty() { "4x6".into() } else { def.print_media_default.clone() },
+            printer_id: None,
+            id_size: "1".into(),
+            note: String::new(),
+            margin_mm: def.print_margin_mm,
+            quality: if def.print_quality.is_empty() { "high".into() } else { def.print_quality.clone() },
+            color_mode: if def.print_color_mode.is_empty() { "color".into() } else { def.print_color_mode.clone() },
+            media_type: if def.print_media_type.is_empty() { "photo".into() } else { def.print_media_type.clone() },
+            border_custom: false,
+            border_text: String::new(),
+            border_font: "genyo".into(),
+            border_size: 12,
+            transforms: vec![PhotoTransform::default()],
+        }));
+    };
+    let del = move |_| {
+        let id = id_del.clone();
+        spawn_local(async move {
+            match api::delete::<serde_json::Value>(&format!("/api/v1/items/{id}")).await {
+                Ok(_) => { toast(ctx, "已移入回收站"); on_change.run(()); }
+                Err(e) => fail(ctx, e),
+            }
+        });
+    };
+    let video_input = NodeRef::<html::Input>::new();
+    let video_busy = RwSignal::new(false);
+    let on_video = move |_| {
+        let Some(el) = video_input.get() else { return };
+        let Some(files) = el.files() else { return };
+        let Some(file) = files.get(0) else { return };
+        el.set_value("");
+        let id = id_video.clone();
+        video_busy.set(true);
+        spawn_local(async move {
+            let result = async {
+                let up = api::upload(&file).await?;
+                let body = serde_json::json!({ "videoName": up.file_name });
+                api::post::<_, Item>(&format!("/api/v1/items/{id}/video"), &body).await
+            }
+            .await;
+            video_busy.set(false);
+            match result {
+                Ok(_) => { toast(ctx, "视频已保存，服务端转码中"); on_change.run(()); }
+                Err(e) => fail(ctx, e),
+            }
+        });
+    };
+
+    view! {
+        <div class="list-row" style="align-items:flex-start;gap:14px;padding:12px;border:1px solid #e6e8ee;border-radius:12px;background:#fff;">
+            <div style="width:180px;flex:none;aspect-ratio:4/3;border-radius:10px;overflow:hidden;background:#0b0d10;">
+                {match video.clone() {
+                    Some(src) => view! {
+                        <video src=src controls=true poster=img.clone()
+                            style="width:100%;height:100%;object-fit:cover;display:block;"></video>
+                    }.into_any(),
+                    None => view! {
+                        <img src=img.clone() alt="" loading="lazy"
+                            style="width:100%;height:100%;object-fit:cover;display:block;"/>
+                    }.into_any(),
+                }}
+            </div>
+            <div class="grow" style="min-width:0;">
+                <div class="detail-head" style="align-items:flex-start;">
+                    <div class="detail-head-main">
+                        <b class="detail-title">{title.clone()}</b>
+                        <p class="muted small">{meta}</p>
+                    </div>
+                    <button class="btn primary detail-print" on:click=do_print>"申请打印"</button>
+                </div>
+                {(!note.trim().is_empty()).then(|| view! { <p class="note">{note.clone()}</p> })}
+                <div class="row">
+                    <a class="btn" href=format!("/f/{}", image_download) download="">"下载照片"</a>
+                    {video_file.as_ref().map(|v| view! {
+                        <a class="btn" href=format!("/f/{v}") download="">"下载视频"</a>
+                    })}
+                    <button class="btn" on:click=do_rename>"重命名"</button>
+                    <button class="btn" on:click=do_share>"分享"</button>
+                    <button class="btn" on:click=move |_| {
+                        if let Some(el) = video_input.get() { el.click(); }
+                    } disabled=move || video_busy.get()>
+                        {if has_video { "修改视频" } else { "添加视频" }}
+                    </button>
+                    <input node_ref=video_input type="file"
+                        accept="video/mp4,video/quicktime,.mp4,.mov"
+                        style="display:none" on:change=on_video/>
+                </div>
+                <div class="row">
+                    <button class="btn danger" on:click=del>"移入回收站"</button>
                 </div>
             </div>
         </div>

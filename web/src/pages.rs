@@ -1114,6 +1114,9 @@ pub fn FamiliesPage(ctx: Ctx) -> impl IntoView {
     let m_user = RwSignal::new(String::new());
     let m_role = RwSignal::new(String::from("viewer"));
     let add_items = RwSignal::new(Vec::<Item>::new());
+    // 管理员加入家庭时只有可读写选项。
+    let selected_is_admin =
+        move || users.get().iter().any(|u| u.username == m_user.get() && u.role == "admin");
     let browse_open = RwSignal::new(false);
     let browse_picked = RwSignal::new(Vec::<String>::new());
 
@@ -1323,7 +1326,9 @@ pub fn FamiliesPage(ctx: Ctx) -> impl IntoView {
                                     })}
                                     <div class="fam-grid">
                                         {move || family_items.get().into_iter().map(|it| {
+                                            let iid = it.id.clone();
                                             let open_item = it.id.clone();
+                                            let fid_del = open_id.get();
                                             let img = format!("/f/{}?w=320", it.image_name);
                                             let title = it.display_title();
                                             let meta = format!("{} · {}", fmt_date(&it.created_at), fmt_size(it.size_bytes));
@@ -1342,6 +1347,19 @@ pub fn FamiliesPage(ctx: Ctx) -> impl IntoView {
                                                         <b>{title}</b>
                                                         <small>{meta}</small>
                                                     </div>
+                                                    {can_write.then(|| view! {
+                                                        <button class="btn danger" on:click=move |ev: leptos::ev::MouseEvent| {
+                                                            ev.stop_propagation();
+                                                            let fid = fid_del.clone();
+                                                            let id = iid.clone();
+                                                            spawn_local(async move {
+                                                                match api::delete::<serde_json::Value>(&format!("/api/v1/families/{fid}/items/{id}")).await {
+                                                                    Ok(_) => { toast(ctx, "已移出家庭相册"); load_detail(fid.clone()); reload(); }
+                                                                    Err(e) => fail(ctx, e),
+                                                                }
+                                                            });
+                                                        }>"移出"</button>
+                                                    })}
                                                 </div>
                                             }
                                         }).collect_view()}
@@ -1438,7 +1456,13 @@ pub fn FamiliesPage(ctx: Ctx) -> impl IntoView {
                                             <label class="field"><span>"用户"</span>
                                                 {if is_admin {
                                                     view! {
-                                                        <select on:change=move |ev| m_user.set(event_target_value(&ev))>
+                                                        <select on:change=move |ev| {
+                                                            let v = event_target_value(&ev);
+                                                            if users.get().iter().any(|u| u.username == v && u.role == "admin") {
+                                                                m_role.set("editor".into());
+                                                            }
+                                                            m_user.set(v);
+                                                        }>
                                                             <option value="">"— 选择用户 —"</option>
                                                             {move || users.get().into_iter().map(|u| {
                                                                 let label = format!("{} (@{})", u.username, u.role);
@@ -1456,8 +1480,10 @@ pub fn FamiliesPage(ctx: Ctx) -> impl IntoView {
                                             </label>
                                             <label class="field"><span>"角色"</span>
                                                 <select on:change=move |ev| m_role.set(event_target_value(&ev))>
-                                                    <option value="viewer" selected=move || m_role.get() == "viewer">"只读"</option>
-                                                    <option value="editor" selected=move || m_role.get() == "editor">"可编辑"</option>
+                                                    {move || (!selected_is_admin()).then(|| view! {
+                                                        <option value="viewer" selected=move || m_role.get() == "viewer">"只读"</option>
+                                                    })}
+                                                    <option value="editor" selected=move || m_role.get() == "editor">"可读写"</option>
                                                 </select></label>
                                             <button class="btn primary" on:click=move |_| {
                                                 let fid = open_id.get();
