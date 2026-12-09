@@ -9,7 +9,7 @@ use crate::error::{now, ApiError, ApiResult};
 use crate::routes::media::safe_name;
 use crate::AppState;
 
-#[derive(Debug, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub struct Item {
     pub id: String,
@@ -71,7 +71,7 @@ pub struct ListResp {
     pub total: i64,
 }
 
-const COLS: &str = "id, owner_id, title, note, image_name, video_name, status, family_id, \
+pub(crate) const COLS: &str = "id, owner_id, title, note, image_name, video_name, status, family_id, \
                     taken_at, duration_ms, width, height, size_bytes, sha256, created_at, updated_at, deleted_at";
 
 pub async fn list(

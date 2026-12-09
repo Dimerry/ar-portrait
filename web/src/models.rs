@@ -102,6 +102,16 @@ pub struct ListResp {
     pub total: i64,
 }
 
+/// On-demand duplicate scan result: exact groups first, similar groups below.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicatesResp {
+    #[serde(default)]
+    pub exact: Vec<Vec<Item>>,
+    #[serde(default)]
+    pub similar: Vec<Vec<Item>>,
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Stats {

@@ -144,6 +144,10 @@ async fn main() -> anyhow::Result<()> {
             "/api/v1/items",
             get(routes::items::list).post(routes::items::create),
         )
+        .route(
+            "/api/v1/items/duplicates",
+            get(routes::duplicates::list),
+        )
         .route("/api/v1/items/stats", get(routes::items::stats))
         // 静态段放在 {id} 之前，语义更清晰；axum 也会静态优先匹配
         .route(

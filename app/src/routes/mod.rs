@@ -1,5 +1,6 @@
 pub mod app;
 pub mod auth;
+pub mod duplicates;
 pub mod families;
 pub mod health;
 pub mod invites;

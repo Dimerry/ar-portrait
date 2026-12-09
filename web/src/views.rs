@@ -703,6 +703,23 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
     let select_mode = RwSignal::new(false);
     // 长按已经处理过，吞掉紧随其后的 click。
     let suppress_click = RwSignal::new(false);
+    // 查重弹窗：只由「查重」按钮触发，不做后台预计算。
+    let dup_open = RwSignal::new(false);
+    let dup_loading = RwSignal::new(false);
+    let dup_exact = RwSignal::new(Vec::<Vec<Item>>::new());
+    let dup_similar = RwSignal::new(Vec::<Vec<Item>>::new());
+    let dup_picked = RwSignal::new(Vec::<String>::new());
+    // (item id, video URL)：同一时间只保留一个播放器。
+    let dup_playing = RwSignal::new(None::<(String, String)>);
+    let dup_video = NodeRef::<html::Video>::new();
+    Effect::new(move |_| {
+        if let Some((_, src)) = dup_playing.get() {
+            if let Some(v) = dup_video.get() {
+                v.set_src(&src);
+                let _ = v.play();
+            }
+        }
+    });
     let dialog = RwSignal::new(None::<PrintDraft>);
     // 相册顶栏「分享链接管理」弹层
     let share_mgmt = RwSignal::new(false);
@@ -878,6 +895,109 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
                     toast(ctx, "已全部恢复");
                     select_mode.set(false);
                     picked.set(Vec::new());
+                    load(ctx).await;
+                }
+                Err(e) => fail(ctx, e),
+            }
+        });
+    };
+
+    // 查重弹窗里的一张缩略图：点卡片选中，点 ▶ 播放/停止该视频。
+    let dup_card = move |it: Item| {
+        let id = it.id.clone();
+        let sid = it.id.clone();
+        let badge_id = it.id.clone();
+        let play_id = it.id.clone();
+        let play_src = it.video_name.as_ref().map(|v| format!("/f/{v}"));
+        let img = format!("/f/{}?w=240", it.image_name);
+        let title = it.display_title();
+        view! {
+            <div class="card" style="width:170px;"
+                class:sel=move || dup_picked.get().contains(&sid)
+                on:click=move |_| {
+                    let mut cur = dup_picked.get();
+                    if let Some(pos) = cur.iter().position(|x| *x == id) {
+                        cur.remove(pos);
+                    } else {
+                        cur.push(id.clone());
+                    }
+                    dup_picked.set(cur);
+                }>
+                <div class="thumb">
+                    <img src=img loading="lazy" alt=""/>
+                    {play_src.map(|src| {
+                        let pid = play_id.clone();
+                        view! {
+                            <button class="badge play" style="border:0;cursor:pointer;"
+                                on:click=move |ev: web_sys::MouseEvent| {
+                                    ev.stop_propagation();
+                                    let same = dup_playing
+                                        .get()
+                                        .as_ref()
+                                        .map(|(i, _)| i == &pid)
+                                        .unwrap_or(false);
+                                    if same {
+                                        dup_playing.set(None);
+                                    } else {
+                                        dup_playing.set(Some((pid.clone(), src.clone())));
+                                    }
+                                }>"▶"</button>
+                        }
+                    })}
+                    {move || dup_picked.get().iter().position(|x| x == &badge_id).map(|i| i + 1)
+                        .map(|n| view! { <span class="badge selno">{n.to_string()}</span> })}
+                </div>
+                <div class="meta"><b>{title}</b></div>
+            </div>
+        }
+    };
+
+    let close_duplicates = move || {
+        dup_open.set(false);
+        dup_picked.set(Vec::new());
+        dup_playing.set(None);
+    };
+    let open_duplicates = move |_| {
+        dup_open.set(true);
+        dup_loading.set(true);
+        dup_exact.set(Vec::new());
+        dup_similar.set(Vec::new());
+        dup_picked.set(Vec::new());
+        dup_playing.set(None);
+        spawn_local(async move {
+            match api::get::<DuplicatesResp>("/api/v1/items/duplicates").await {
+                Ok(r) => {
+                    dup_exact.set(r.exact);
+                    dup_similar.set(r.similar);
+                }
+                Err(e) => fail(ctx, e),
+            }
+            dup_loading.set(false);
+        });
+    };
+    let trash_duplicates = move |_| {
+        let ids = dup_picked.get();
+        if ids.is_empty() {
+            return;
+        }
+        if !window()
+            .confirm_with_message(&format!("把选中的 {} 件移入回收站？", ids.len()))
+            .unwrap_or(false)
+        {
+            return;
+        }
+        spawn_local(async move {
+            match api::post::<_, serde_json::Value>(
+                "/api/v1/items/batch/trash",
+                &serde_json::json!({ "ids": ids }),
+            )
+            .await
+            {
+                Ok(_) => {
+                    toast(ctx, "已移入回收站");
+                    dup_open.set(false);
+                    dup_picked.set(Vec::new());
+                    dup_playing.set(None);
                     load(ctx).await;
                 }
                 Err(e) => fail(ctx, e),
@@ -1095,6 +1215,63 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
             </div>
         </Show>
 
+        <Show when=move || dup_open.get()>
+            <div class="overlay" on:click=move |_| close_duplicates()>
+                <div class="panel wide" on:click=|ev: web_sys::MouseEvent| ev.stop_propagation()>
+                    <div class="panel-head">
+                        <b>"照片查重"</b>
+                        <button class="btn ghost" on:click=move |_| close_duplicates()>"×"</button>
+                    </div>
+                    <div class="panel-body" style="max-height:76vh; overflow:auto;">
+                        {move || dup_playing.get().map(|_| view! {
+                            <div style="margin-bottom:12px; background:#000; border-radius:12px; overflow:hidden;">
+                                <video node_ref=dup_video controls=true playsinline=true
+                                    style="width:100%; max-height:42vh; display:block;"/>
+                            </div>
+                        })}
+                        {move || dup_loading.get().then(|| view! {
+                            <div class="empty">"正在检索本人相册…"</div>
+                        })}
+                        <Show when=move || !dup_loading.get()>
+                            <div class="sub-title">"完全一致"</div>
+                            {move || dup_exact.get().into_iter().map(|g| {
+                                let n = g.len();
+                                view! {
+                                    <div style="margin-bottom:12px;">
+                                        <div class="muted small">{format!("{n} 张完全一致")}</div>
+                                        <div style="display:flex; flex-wrap:wrap; gap:10px; margin-top:6px;">
+                                            {g.into_iter().map(|it| dup_card(it)).collect_view()}
+                                        </div>
+                                    </div>
+                                }
+                            }).collect_view()}
+                            <div class="sub-title">"相似照片"</div>
+                            {move || dup_similar.get().into_iter().map(|g| {
+                                let n = g.len();
+                                view! {
+                                    <div style="margin-bottom:12px;">
+                                        <div class="muted small">{format!("{n} 张相似")}</div>
+                                        <div style="display:flex; flex-wrap:wrap; gap:10px; margin-top:6px;">
+                                            {g.into_iter().map(|it| dup_card(it)).collect_view()}
+                                        </div>
+                                    </div>
+                                }
+                            }).collect_view()}
+                            {move || (dup_exact.get().is_empty() && dup_similar.get().is_empty()).then(|| view! {
+                                <div class="empty">"没有发现重复或相似照片"</div>
+                            })}
+                        </Show>
+                    </div>
+                    <div class="panel-head" style="justify-content:flex-end; gap:8px;">
+                        <span class="muted small">{move || format!("已选 {} 件", dup_picked.get().len())}</span>
+                        <button class="btn" on:click=move |_| close_duplicates()>"取消"</button>
+                        <button class="btn danger" disabled=move || dup_picked.get().is_empty()
+                            on:click=trash_duplicates>"移至回收站"</button>
+                    </div>
+                </div>
+            </div>
+        </Show>
+
         <main class="main">
             <div class="grid-area" class:hidden=move || !ctx.nav.get().is_browser()>
             // 统计与操作合并为一行：左侧数量，右侧动作；窄屏自动换行
@@ -1139,6 +1316,8 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
                                 on:click=move |_| enter_sheet("sheet")>"拼版打印"</button>
                             <button class="btn" title="证件照排版：固定 4×6，1 寸 / 2 寸 / 混合，可多选并平均分配张数"
                                 on:click=move |_| enter_sheet("idphoto")>"证件照打印"</button>
+                            <button class="btn" title="在本人相册中查找完全一致和相似的照片"
+                                on:click=open_duplicates>"查重"</button>
                             <button class="btn" title="查看、复制或删除已生成的分享链接"
                                 on:click=move |_| share_mgmt.set(true)>"分享链接管理"</button>
                             <Show when=move || ctx.user.get().map(|u| u.is_admin()).unwrap_or(false)>
