@@ -80,7 +80,7 @@ pub async fn list(
     Query(q): Query<ListQuery>,
 ) -> ApiResult<Json<ListResp>> {
     let page = q.page.unwrap_or(1).max(1);
-    let page_size = q.page_size.unwrap_or(24).clamp(1, 100);
+    let page_size = q.page_size.unwrap_or(24).clamp(1, 200);
     let trash = q.trash.unwrap_or(0) == 1;
     let status = q.status.clone().filter(|s| !s.trim().is_empty());
     let family = q.family_id.clone().filter(|s| !s.trim().is_empty());
@@ -155,6 +155,7 @@ pub async fn list(
 
     let sort_col = match q.sort.as_deref() {
         Some("added") => "created_at",
+        Some("deleted") => "deleted_at",
         _ => "COALESCE(datetime(taken_at), datetime(created_at), created_at)",
     };
     let order = match q.order.as_deref() {
@@ -818,7 +819,7 @@ pub async fn stats(State(st): State<AppState>, user: AuthUser) -> ApiResult<Json
 
 /// 清空回收站：永久删除当前用户自己的软删除作品（管理员也只清自己的）。
 ///
-/// 只允许「清空」而不提供单条彻底删除入口，避免误点；前端会二次确认。
+/// 清空全部；多选彻底删除走 `purge_selected`，两者都由前端二次确认。
 /// 关联数据的处理：
 /// - 以该作品为主体的打印任务整体取消/删除；拼版任务里只移除该作品并重算 transforms；
 /// - 转码/探测作业置为 canceled，避免删除后 worker 继续生成残留文件；
@@ -830,7 +831,17 @@ pub async fn empty_trash(
     headers: HeaderMap,
 ) -> ApiResult<Json<serde_json::Value>> {
     auth::check_csrf(&user, &headers)?;
+    purge_trashed(&st, &user, None, "item.empty_trash").await
+}
 
+/// Permanently deletes trashed items owned by `user`. `only` restricts the
+/// set to specific ids (multi-select purge); `None` is the whole trash.
+async fn purge_trashed(
+    st: &AppState,
+    user: &AuthUser,
+    only: Option<Vec<String>>,
+    audit_action: &str,
+) -> ApiResult<Json<serde_json::Value>> {
     #[derive(sqlx::FromRow)]
     struct TrashedItem {
         id: String,
@@ -840,10 +851,28 @@ pub async fn empty_trash(
         original_video_name: Option<String>,
     }
 
-    let sql = "SELECT id, image_name, video_name, original_image_name, original_video_name \
-               FROM items WHERE deleted_at IS NOT NULL AND owner_id = ?";
-    let q = sqlx::query_as::<_, TrashedItem>(sql).bind(&user.id);
-    let rows = q.fetch_all(&st.pool).await?;
+    let rows = match only.filter(|ids| !ids.is_empty()) {
+        Some(ids) => {
+            let marks = vec!["?"; ids.len()].join(",");
+            let sql = format!(
+                "SELECT id, image_name, video_name, original_image_name, original_video_name \
+                 FROM items WHERE deleted_at IS NOT NULL AND owner_id = ? AND id IN ({marks})"
+            );
+            let mut q = sqlx::query_as::<_, TrashedItem>(&sql).bind(&user.id);
+            for id in &ids {
+                q = q.bind(id);
+            }
+            q.fetch_all(&st.pool).await?
+        }
+        None => {
+            let sql = "SELECT id, image_name, video_name, original_image_name, original_video_name \
+                       FROM items WHERE deleted_at IS NOT NULL AND owner_id = ?";
+            sqlx::query_as::<_, TrashedItem>(sql)
+                .bind(&user.id)
+                .fetch_all(&st.pool)
+                .await?
+        }
+    };
     if rows.is_empty() {
         return Ok(Json(json!({ "removed": 0, "freedBytes": 0 })));
     }
@@ -1083,10 +1112,118 @@ pub async fn empty_trash(
         &st,
         Some(&user.id),
         Some(&user.username),
-        "item.empty_trash",
+        audit_action,
         "",
     )
     .await;
 
     Ok(Json(json!({ "removed": removed, "freedBytes": freed })))
+}
+
+#[derive(Deserialize)]
+pub struct IdsReq {
+    pub ids: Vec<String>,
+}
+
+/// Dedupe / trim / cap a multi-select id list.
+fn clean_ids(ids: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for id in ids {
+        let id = id.trim().to_string();
+        if id.is_empty() || out.contains(&id) {
+            continue;
+        }
+        out.push(id);
+        if out.len() >= 500 {
+            break;
+        }
+    }
+    out
+}
+
+/// POST /api/v1/items/batch/trash —— 批量软删除（进回收站）。
+pub async fn trash_selected(
+    State(st): State<AppState>,
+    user: AuthUser,
+    headers: HeaderMap,
+    Json(req): Json<IdsReq>,
+) -> ApiResult<Json<serde_json::Value>> {
+    auth::check_csrf(&user, &headers)?;
+    let ids = clean_ids(req.ids);
+    if ids.is_empty() {
+        return Err(ApiError::BadRequest("没有选择作品".into()));
+    }
+    let marks = vec!["?"; ids.len()].join(",");
+    let ts = now();
+    let sql = format!(
+        "UPDATE items SET deleted_at=?, updated_at=? \
+         WHERE id IN ({marks}) AND deleted_at IS NULL AND owner_id=?"
+    );
+    let mut q = sqlx::query(&sql).bind(&ts).bind(&ts);
+    for id in &ids {
+        q = q.bind(id);
+    }
+    let n = q.bind(&user.id).execute(&st.pool).await?.rows_affected();
+    crate::routes::auth::audit(&st, Some(&user.id), Some(&user.username), "item.trash.batch", "").await;
+    Ok(Json(json!({ "ok": true, "count": n })))
+}
+
+/// POST /api/v1/items/batch/restore —— 批量从回收站恢复。
+pub async fn restore_selected(
+    State(st): State<AppState>,
+    user: AuthUser,
+    headers: HeaderMap,
+    Json(req): Json<IdsReq>,
+) -> ApiResult<Json<serde_json::Value>> {
+    auth::check_csrf(&user, &headers)?;
+    let ids = clean_ids(req.ids);
+    if ids.is_empty() {
+        return Err(ApiError::BadRequest("没有选择作品".into()));
+    }
+    let marks = vec!["?"; ids.len()].join(",");
+    let sql = format!(
+        "UPDATE items SET deleted_at=NULL, updated_at=? \
+         WHERE id IN ({marks}) AND deleted_at IS NOT NULL AND owner_id=?"
+    );
+    let mut q = sqlx::query(&sql).bind(now());
+    for id in &ids {
+        q = q.bind(id);
+    }
+    let n = q.bind(&user.id).execute(&st.pool).await?.rows_affected();
+    crate::routes::auth::audit(&st, Some(&user.id), Some(&user.username), "item.restore.batch", "").await;
+    Ok(Json(json!({ "ok": true, "count": n })))
+}
+
+/// POST /api/v1/items/trash/restore —— 恢复回收站里的全部作品。
+pub async fn restore_all(
+    State(st): State<AppState>,
+    user: AuthUser,
+    headers: HeaderMap,
+) -> ApiResult<Json<serde_json::Value>> {
+    auth::check_csrf(&user, &headers)?;
+    let n = sqlx::query(
+        "UPDATE items SET deleted_at=NULL, updated_at=? WHERE owner_id=? AND deleted_at IS NOT NULL",
+    )
+    .bind(now())
+    .bind(&user.id)
+    .execute(&st.pool)
+    .await?
+    .rows_affected();
+    crate::routes::auth::audit(&st, Some(&user.id), Some(&user.username), "item.restore_all", "").await;
+    Ok(Json(json!({ "ok": true, "count": n })))
+}
+
+/// POST /api/v1/items/batch/purge —— 彻底删除选中的回收站作品。
+pub async fn purge_selected(
+    State(st): State<AppState>,
+    user: AuthUser,
+    headers: HeaderMap,
+    Json(req): Json<IdsReq>,
+) -> ApiResult<Json<serde_json::Value>> {
+    auth::check_csrf(&user, &headers)?;
+    let ids = clean_ids(req.ids);
+    if ids.is_empty() {
+        return Err(ApiError::BadRequest("没有选择作品".into()));
+    }
+    purge_trashed(&st, &user, Some(ids), "item.purge").await
 }

@@ -51,11 +51,11 @@ pub struct Ctx {
     pub total: RwSignal<i64>,
     pub stats: RwSignal<Stats>,
     pub q: RwSignal<String>,
-    /// 相册排序：true=拍摄时间，false=入库时间
-    pub sort_taken: RwSignal<bool>,
-    /// 相册排序方向：true=新→旧
+    /// 相册/回收站排序键：taken（拍摄时间）/ added（入库时间）/ deleted（删除时间）
+    pub sort_key: RwSignal<String>,
+    /// 排序方向：true=新→旧
     pub sort_desc: RwSignal<bool>,
-    /// 每页数量：20 / 50 / 100
+    /// 每页数量：50 / 100 / 200
     pub page_size: RwSignal<i64>,
     pub detail: RwSignal<Option<Item>>,
     pub busy: RwSignal<bool>,
@@ -88,9 +88,9 @@ impl Ctx {
             total: RwSignal::new(0),
             stats: RwSignal::new(Stats::default()),
             q: RwSignal::new(String::new()),
-            sort_taken: RwSignal::new(true),
+            sort_key: RwSignal::new(String::from("taken")),
             sort_desc: RwSignal::new(true),
-            page_size: RwSignal::new(20),
+            page_size: RwSignal::new(50),
             detail: RwSignal::new(None),
             busy: RwSignal::new(false),
             share: RwSignal::new(None),
@@ -173,7 +173,8 @@ pub async fn load(ctx: Ctx) {
     if !kw.trim().is_empty() {
         qs.push_str(&format!("&q={}", enc(kw.trim())));
     }
-    qs.push_str(if ctx.sort_taken.get() { "&sort=taken" } else { "&sort=added" });
+    qs.push_str("&sort=");
+    qs.push_str(&ctx.sort_key.get());
     qs.push_str(if ctx.sort_desc.get() { "&order=desc" } else { "&order=asc" });
     match api::get::<ListResp>(&qs).await {
         Ok(r) => {
@@ -698,13 +699,17 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
     let sheet_mode = RwSignal::new(false);
     let sheet_kind = RwSignal::new(String::from("sheet")); // sheet | idphoto
     let picked = RwSignal::new(Vec::<String>::new());
+    // 普通多选模式（长按进入）：与拼版/证件照的选择共用 picked，但 UI 和动作不同。
+    let select_mode = RwSignal::new(false);
+    // 长按已经处理过，吞掉紧随其后的 click。
+    let suppress_click = RwSignal::new(false);
     let dialog = RwSignal::new(None::<PrintDraft>);
     // 相册顶栏「分享链接管理」弹层
     let share_mgmt = RwSignal::new(false);
     let member_mgmt = RwSignal::new(false);
     let sort_open = RwSignal::new(false);
-    let set_sort = move |taken: bool, desc: bool| {
-        ctx.sort_taken.set(taken);
+    let set_sort = move |key: &'static str, desc: bool| {
+        ctx.sort_key.set(key.to_string());
         ctx.sort_desc.set(desc);
         ctx.page.set(1);
         sort_open.set(false);
@@ -716,7 +721,7 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
         sheet_kind.set(kind.to_string());
         picked.set(Vec::new());
     };
-    let open_sheet = move |_| {
+    let open_sheet = move || {
         let ids = picked.get();
         if ids.is_empty() {
             toast(ctx, "先点选照片，可多选");
@@ -763,6 +768,123 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
         }));
     };
 
+    // 普通多选动作（长按进入；与拼版模式共用 picked）
+    let exit_select = move || {
+        select_mode.set(false);
+        picked.set(Vec::new());
+    };
+    let print_selected = move |_| {
+        if picked.get().is_empty() {
+            toast(ctx, "先选择照片");
+            return;
+        }
+        sheet_kind.set("sheet".into());
+        open_sheet();
+    };
+    let delete_selected = move |_| {
+        let ids = picked.get();
+        if ids.is_empty() {
+            return;
+        }
+        if !window()
+            .confirm_with_message(&format!("确定把选中的 {} 件移入回收站？", ids.len()))
+            .unwrap_or(false)
+        {
+            return;
+        }
+        spawn_local(async move {
+            match api::post::<_, serde_json::Value>(
+                "/api/v1/items/batch/trash",
+                &serde_json::json!({ "ids": ids }),
+            )
+            .await
+            {
+                Ok(_) => {
+                    toast(ctx, "已移入回收站");
+                    select_mode.set(false);
+                    picked.set(Vec::new());
+                    load(ctx).await;
+                }
+                Err(e) => fail(ctx, e),
+            }
+        });
+    };
+    let restore_selected = move |_| {
+        let ids = picked.get();
+        if ids.is_empty() {
+            return;
+        }
+        spawn_local(async move {
+            match api::post::<_, serde_json::Value>(
+                "/api/v1/items/batch/restore",
+                &serde_json::json!({ "ids": ids }),
+            )
+            .await
+            {
+                Ok(_) => {
+                    toast(ctx, "已恢复");
+                    select_mode.set(false);
+                    picked.set(Vec::new());
+                    load(ctx).await;
+                }
+                Err(e) => fail(ctx, e),
+            }
+        });
+    };
+    let purge_selected = move |_| {
+        let ids = picked.get();
+        if ids.is_empty() {
+            return;
+        }
+        if !window()
+            .confirm_with_message(&format!(
+                "确定彻底删除选中的 {} 件？此操作不可恢复。",
+                ids.len()
+            ))
+            .unwrap_or(false)
+        {
+            return;
+        }
+        spawn_local(async move {
+            match api::post::<_, serde_json::Value>(
+                "/api/v1/items/batch/purge",
+                &serde_json::json!({ "ids": ids }),
+            )
+            .await
+            {
+                Ok(_) => {
+                    toast(ctx, "已彻底删除");
+                    select_mode.set(false);
+                    picked.set(Vec::new());
+                    load(ctx).await;
+                }
+                Err(e) => fail(ctx, e),
+            }
+        });
+    };
+    let restore_all = move |_| {
+        if ctx.stats.get_untracked().trashed <= 0 {
+            return;
+        }
+        if !window()
+            .confirm_with_message("确定恢复回收站中的全部作品？")
+            .unwrap_or(false)
+        {
+            return;
+        }
+        spawn_local(async move {
+            match api::post_empty::<serde_json::Value>("/api/v1/items/trash/restore").await {
+                Ok(_) => {
+                    toast(ctx, "已全部恢复");
+                    select_mode.set(false);
+                    picked.set(Vec::new());
+                    load(ctx).await;
+                }
+                Err(e) => fail(ctx, e),
+            }
+        });
+    };
+
     // 预先取出，避免闭包移动后无法再借用
     let is_admin = user.is_admin();
     let uname = user.name().to_string();
@@ -786,8 +908,14 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
 
     let go_album = move |_| {
         sheet_mode.set(false);
+        select_mode.set(false);
+        suppress_click.set(false);
         dialog.set(None);
         picked.set(Vec::new());
+        if ctx.sort_key.get_untracked() == "deleted" {
+            ctx.sort_key.set("taken".into());
+            ctx.sort_desc.set(true);
+        }
         ctx.nav.set(Nav::Album);
         ctx.tab.set(Tab::Album);
         ctx.page.set(1);
@@ -796,8 +924,13 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
     let go_trash = move |_| {
         // 回收站不支持多选拼版，离开相册时清掉选择态
         sheet_mode.set(false);
+        select_mode.set(false);
+        suppress_click.set(false);
         dialog.set(None);
         picked.set(Vec::new());
+        // 回收站默认按删除时间新→旧
+        ctx.sort_key.set("deleted".into());
+        ctx.sort_desc.set(true);
         ctx.nav.set(Nav::Trash);
         ctx.tab.set(Tab::Trash);
         ctx.q.set(String::new());
@@ -967,8 +1100,27 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
             // 统计与操作合并为一行：左侧数量，右侧动作；窄屏自动换行
             <div class="statbar">
                 <div class="statbar-left">
+                    // 长按进入的普通多选：相册可打印/删除，回收站可恢复/彻底删除
+                    <Show when=move || select_mode.get() && !sheet_mode.get()>
+                        <span style="display:contents">
+                        <span class="muted small">{move || format!("已选 {} 件", picked.get().len())}</span>
+                        <button class="btn ghost" on:click=move |_| exit_select()>"取消"</button>
+                        <Show when=move || ctx.nav.get() == Nav::Album>
+                            <button class="btn primary" disabled=move || picked.get().is_empty()
+                                on:click=print_selected>"申请打印"</button>
+                            <button class="btn danger" disabled=move || picked.get().is_empty()
+                                on:click=delete_selected>"删除"</button>
+                        </Show>
+                        <Show when=move || ctx.nav.get() == Nav::Trash>
+                            <button class="btn" disabled=move || picked.get().is_empty()
+                                on:click=restore_selected>"恢复"</button>
+                            <button class="btn danger" disabled=move || picked.get().is_empty()
+                                on:click=purge_selected>"彻底删除"</button>
+                        </Show>
+                        </span>
+                    </Show>
                     // 拼版打印 / 证件照打印放在最左边；进入选择模式后隐藏这两个入口
-                    <Show when=move || ctx.nav.get() == Nav::Album>
+                    <Show when=move || ctx.nav.get() == Nav::Album && !select_mode.get()>
                         <Show when=move || !sheet_mode.get()
                             fallback=move || view! {
                                 <span class="muted small">
@@ -981,7 +1133,7 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
                                 <button class="btn ghost" on:click=move |_| picked.set(Vec::new())>"清空"</button>
                                 <button class="btn" on:click=move |_| { sheet_mode.set(false); picked.set(Vec::new()); }>"退出"</button>
                                 <button class="btn primary" disabled=move || picked.get().is_empty()
-                                    on:click=open_sheet>"预览"</button>
+                                    on:click=move |_| open_sheet()>"预览"</button>
                             }>
                             <button class="btn" title="把 1~9 张作品按网格拼到一张相纸上打印，省纸"
                                 on:click=move |_| enter_sheet("sheet")>"拼版打印"</button>
@@ -996,28 +1148,43 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
                             <div class="sort-wrap">
                                 <button class="btn sort-trigger" title="排序方式"
                                     on:click=move |_| sort_open.update(|v| *v = !*v)>
-                                    <span>{move || format!("{} {}", if ctx.sort_taken.get() { "拍摄时间" } else { "添加时间" },
-                                        if ctx.sort_desc.get() { "↓" } else { "↑" })}</span>
+                                    <span>{move || {
+                                        let name = match ctx.sort_key.get().as_str() {
+                                            "added" => "添加时间",
+                                            "deleted" => "删除时间",
+                                            _ => "拍摄时间",
+                                        };
+                                        format!("{} {}", name, if ctx.sort_desc.get() { "↓" } else { "↑" })
+                                    }}</span>
                                     <span class="sort-caret">"▾"</span>
                                 </button>
                                 <Show when=move || sort_open.get()>
                                     <div class="sort-backdrop" on:click=move |_| sort_open.set(false)></div>
                                     <div class="sort-pop">
                                         <div class="sort-head">"排序方式"</div>
-                                        <button class="sort-row" class:active=move || ctx.sort_taken.get()
-                                            on:click=move |_| set_sort(true, if ctx.sort_taken.get() { !ctx.sort_desc.get() } else { true })>
+                                        <button class="sort-row" class:active=move || ctx.sort_key.get() == "taken"
+                                            on:click=move |_| set_sort("taken", if ctx.sort_key.get() == "taken" { !ctx.sort_desc.get() } else { true })>
                                             <span class="sort-label">"拍摄时间"</span>
-                                            {move || ctx.sort_taken.get().then(|| view! {
+                                            {move || (ctx.sort_key.get() == "taken").then(|| view! {
                                                 <span class="sort-dir">{if ctx.sort_desc.get() { "↓" } else { "↑" }}</span>
                                             })}
                                         </button>
-                                        <button class="sort-row" class:active=move || !ctx.sort_taken.get()
-                                            on:click=move |_| set_sort(false, if !ctx.sort_taken.get() { !ctx.sort_desc.get() } else { true })>
+                                        <button class="sort-row" class:active=move || ctx.sort_key.get() == "added"
+                                            on:click=move |_| set_sort("added", if ctx.sort_key.get() == "added" { !ctx.sort_desc.get() } else { true })>
                                             <span class="sort-label">"添加时间"</span>
-                                            {move || (!ctx.sort_taken.get()).then(|| view! {
+                                            {move || (ctx.sort_key.get() == "added").then(|| view! {
                                                 <span class="sort-dir">{if ctx.sort_desc.get() { "↓" } else { "↑" }}</span>
                                             })}
                                         </button>
+                                        <Show when=move || ctx.nav.get() == Nav::Trash>
+                                            <button class="sort-row" class:active=move || ctx.sort_key.get() == "deleted"
+                                                on:click=move |_| set_sort("deleted", if ctx.sort_key.get() == "deleted" { !ctx.sort_desc.get() } else { true })>
+                                                <span class="sort-label">"删除时间"</span>
+                                                {move || (ctx.sort_key.get() == "deleted").then(|| view! {
+                                                    <span class="sort-dir">{if ctx.sort_desc.get() { "↓" } else { "↑" }}</span>
+                                                })}
+                                            </button>
+                                        </Show>
                                     </div>
                                 </Show>
                             </div>
@@ -1032,14 +1199,16 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
                 </div>
                 <div class="statbar-actions">
                     // 搜索 / 上传贴最右边；进入拼版或证件照模式时只保留模式操作
-                    <Show when=move || ctx.nav.get() == Nav::Album && !sheet_mode.get()>
+                    <Show when=move || ctx.nav.get() == Nav::Album && !sheet_mode.get() && !select_mode.get()>
                         <input class="search" type="search" placeholder="搜索标题 / 备注"
                             prop:value=move || ctx.q.get() on:input=search/>
                         <button class="btn primary" on:click=open_upload disabled=move || ctx.busy.get()>
                             {move || if ctx.busy.get() { "上传中…" } else { "上传作品" }}
                         </button>
                     </Show>
-                    <Show when=move || ctx.nav.get() == Nav::Trash>
+                    <Show when=move || ctx.nav.get() == Nav::Trash && !select_mode.get()>
+                        <button class="btn" disabled=move || ctx.stats.get().trashed == 0
+                            on:click=restore_all>"全部恢复"</button>
                         <button class="btn danger" disabled=move || ctx.stats.get().trashed == 0
                             on:click=empty_trash>"清空回收站"</button>
                     </Show>
@@ -1051,13 +1220,56 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
                     let card_id = it.id.clone();
                     let sel_id = it.id.clone();
                     let sel_no = it.id.clone();
+                    let press_id = it.id.clone();
+                    let press_timer: Rc<Cell<Option<i32>>> = Rc::new(Cell::new(None));
+                    let timer_down = press_timer.clone();
+                    let timer_up = press_timer.clone();
+                    let timer_cancel = press_timer.clone();
+                    let timer_leave = press_timer.clone();
                     let img = format!("/f/{}?w=480", it.image_name);
                     let video = it.video_name.is_some();
                     let ready = it.is_ready();
                     view! {
                         <div class="card"
                             class:sel=move || picked.get().contains(&sel_id)
+                            on:contextmenu=|ev: web_sys::MouseEvent| ev.prevent_default()
+                            on:pointerdown=move |ev: web_sys::PointerEvent| {
+                                if ev.button() != 0 { return; }
+                                if sheet_mode.get_untracked() || select_mode.get_untracked() { return; }
+                                let id = press_id.clone();
+                                let cb = Closure::once_into_js(move || {
+                                    suppress_click.set(true);
+                                    select_mode.set(true);
+                                    picked.set(vec![id]);
+                                });
+                                if let Some(w) = web_sys::window() {
+                                    if let Ok(h) = w.set_timeout_with_callback_and_timeout_and_arguments_0(
+                                        cb.unchecked_ref(), 450
+                                    ) {
+                                        timer_down.set(Some(h));
+                                    }
+                                }
+                            }
+                            on:pointerup=move |_| {
+                                if let Some(h) = timer_up.take() {
+                                    if let Some(w) = web_sys::window() { w.clear_timeout_with_handle(h); }
+                                }
+                            }
+                            on:pointercancel=move |_| {
+                                if let Some(h) = timer_cancel.take() {
+                                    if let Some(w) = web_sys::window() { w.clear_timeout_with_handle(h); }
+                                }
+                            }
+                            on:pointerleave=move |_| {
+                                if let Some(h) = timer_leave.take() {
+                                    if let Some(w) = web_sys::window() { w.clear_timeout_with_handle(h); }
+                                }
+                            }
                             on:click=move |_| {
+                            if suppress_click.get() {
+                                suppress_click.set(false);
+                                return;
+                            }
                             let id = card_id.clone();
                             if sheet_mode.get() {
                                 let limit = if sheet_kind.get_untracked() == "idphoto" {
@@ -1076,6 +1288,17 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
                                 } else {
                                     toast(ctx, &format!("最多选择 {limit} 件"));
                                 }
+                                picked.set(cur);
+                                return;
+                            }
+                            if select_mode.get() {
+                                let mut cur = picked.get();
+                                if let Some(pos) = cur.iter().position(|x| *x == id) {
+                                    cur.remove(pos);
+                                } else {
+                                    cur.push(id);
+                                }
+                                if cur.is_empty() { select_mode.set(false); }
                                 picked.set(cur);
                                 return;
                             }
@@ -1144,16 +1367,16 @@ fn Shell(ctx: Ctx, user: User) -> impl IntoView {
                         "每页"
                         <select class="select" prop:value=move || ctx.page_size.get().to_string()
                             on:change=move |ev| {
-                                let v = event_target_value(&ev).parse::<i64>().unwrap_or(20);
+                                let v = event_target_value(&ev).parse::<i64>().unwrap_or(50);
                                 if ctx.page_size.get() != v {
                                     ctx.page_size.set(v);
                                     ctx.page.set(1);
                                     spawn_local(async move { load(ctx).await });
                                 }
                             }>
-                            <option value="20">"20"</option>
                             <option value="50">"50"</option>
                             <option value="100">"100"</option>
+                            <option value="200">"200"</option>
                         </select>
                         "张"
                     </label>

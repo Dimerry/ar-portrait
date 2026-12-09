@@ -151,6 +151,22 @@ async fn main() -> anyhow::Result<()> {
             post(routes::items::empty_trash),
         )
         .route(
+            "/api/v1/items/trash/restore",
+            post(routes::items::restore_all),
+        )
+        .route(
+            "/api/v1/items/batch/trash",
+            post(routes::items::trash_selected),
+        )
+        .route(
+            "/api/v1/items/batch/restore",
+            post(routes::items::restore_selected),
+        )
+        .route(
+            "/api/v1/items/batch/purge",
+            post(routes::items::purge_selected),
+        )
+        .route(
             "/api/v1/items/{id}",
             get(routes::items::get)
                 .patch(routes::items::update)

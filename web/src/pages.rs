@@ -1114,7 +1114,8 @@ pub fn FamiliesPage(ctx: Ctx) -> impl IntoView {
     let m_user = RwSignal::new(String::new());
     let m_role = RwSignal::new(String::from("viewer"));
     let add_items = RwSignal::new(Vec::<Item>::new());
-    let pick_item = RwSignal::new(String::new());
+    let browse_open = RwSignal::new(false);
+    let browse_picked = RwSignal::new(Vec::<String>::new());
 
     let reload = move || {
         spawn_local(async move {
@@ -1141,7 +1142,8 @@ pub fn FamiliesPage(ctx: Ctx) -> impl IntoView {
         family_items.set(Vec::new());
         family_total.set(0);
         add_items.set(Vec::new());
-        pick_item.set(String::new());
+        browse_open.set(false);
+        browse_picked.set(Vec::new());
         m_user.set(String::new());
         spawn_local(async move {
             if let Ok(r) = api::get::<Vec<FamilyMember>>(&format!("/api/v1/families/{fid}/members")).await {
@@ -1155,20 +1157,64 @@ pub fn FamiliesPage(ctx: Ctx) -> impl IntoView {
                     family_items.set(r.items);
                 }
             }
-            if let Ok(r) = api::get::<ListResp>("/api/v1/items?page=1&pageSize=100").await {
-                if detail_seq.get() != seq || open_id.get() != fid {
-                    return;
+        });
+    };
+
+    let open_browse = move |_| {
+        browse_open.set(true);
+        browse_picked.set(Vec::new());
+        spawn_local(async move {
+            let me = ctx.user.get().map(|u| u.id.clone()).unwrap_or_default();
+            let mut all = Vec::<Item>::new();
+            let mut page = 1i64;
+            // 不分页：一次把本人相册拉完（服务端单页上限 200）。
+            loop {
+                match api::get::<ListResp>(&format!("/api/v1/items?page={page}&pageSize=200")).await {
+                    Ok(r) => {
+                        let total = r.total;
+                        let got = r.items.len() as i64;
+                        // 只保留本人作品：家庭成员共享进来的条目 owner_id 不是自己。
+                        all.extend(r.items.into_iter().filter(|it| it.owner_id == me));
+                        if got == 0 || page * 200 >= total || page >= 50 { break; }
+                        page += 1;
+                    }
+                    Err(e) => { fail(ctx, e); break; }
                 }
-                // 普通成员只能把自己名下的作品加入家庭；管理员可加入全部
-                let admin = ctx.user.get().map(|u| u.is_admin()).unwrap_or(false);
-                let me = ctx.user.get().map(|u| u.id.clone()).unwrap_or_default();
-                let items = if admin {
-                    r.items
-                } else {
-                    r.items.into_iter().filter(|it| it.owner_id == me).collect()
-                };
-                add_items.set(items);
             }
+            add_items.set(all);
+        });
+    };
+    let close_browse = move || {
+        browse_open.set(false);
+        browse_picked.set(Vec::new());
+    };
+    let toggle_browse = move |id: String| {
+        let mut cur = browse_picked.get();
+        if let Some(pos) = cur.iter().position(|x| *x == id) {
+            cur.remove(pos);
+        } else {
+            cur.push(id);
+        }
+        browse_picked.set(cur);
+    };
+    let confirm_browse = move |_| {
+        let fid = open_id.get();
+        let ids = browse_picked.get();
+        if ids.is_empty() { toast(ctx, "先选择照片"); return; }
+        browse_open.set(false);
+        spawn_local(async move {
+            let mut ok = 0usize;
+            for iid in ids {
+                let body = serde_json::json!({ "itemId": iid });
+                match api::post::<_, serde_json::Value>(&format!("/api/v1/families/{fid}/items"), &body).await {
+                    Ok(_) => ok += 1,
+                    Err(e) => { fail(ctx, e); break; }
+                }
+            }
+            toast(ctx, format!("已加入 {ok} 件"));
+            browse_picked.set(Vec::new());
+            load_detail(fid.clone());
+            reload();
         });
     };
 
@@ -1277,9 +1323,7 @@ pub fn FamiliesPage(ctx: Ctx) -> impl IntoView {
                                     })}
                                     <div class="fam-grid">
                                         {move || family_items.get().into_iter().map(|it| {
-                                            let iid = it.id.clone();
                                             let open_item = it.id.clone();
-                                            let fid_del = open_id.get();
                                             let img = format!("/f/{}?w=320", it.image_name);
                                             let title = it.display_title();
                                             let meta = format!("{} · {}", fmt_date(&it.created_at), fmt_size(it.size_bytes));
@@ -1298,19 +1342,6 @@ pub fn FamiliesPage(ctx: Ctx) -> impl IntoView {
                                                         <b>{title}</b>
                                                         <small>{meta}</small>
                                                     </div>
-                                                    {can_write.then(|| view! {
-                                                        <button class="btn danger" on:click=move |ev: leptos::ev::MouseEvent| {
-                                                            ev.stop_propagation();
-                                                            let fid = fid_del.clone();
-                                                            let id = iid.clone();
-                                                            spawn_local(async move {
-                                                                match api::delete::<serde_json::Value>(&format!("/api/v1/families/{fid}/items/{id}")).await {
-                                                                    Ok(_) => { toast(ctx, "已移出家庭相册"); load_detail(fid.clone()); reload(); }
-                                                                    Err(e) => fail(ctx, e),
-                                                                }
-                                                            });
-                                                        }>"移出"</button>
-                                                    })}
                                                 </div>
                                             }
                                         }).collect_view()}
@@ -1318,29 +1349,50 @@ pub fn FamiliesPage(ctx: Ctx) -> impl IntoView {
 
                                     {can_write.then(|| view! {
                                         <div class="row">
-                                            <label class="field"><span>"加入作品"</span>
-                                                <select on:change=move |ev| pick_item.set(event_target_value(&ev))>
-                                                    <option value="">"— 选择我的作品 —"</option>
-                                                    {move || add_items.get().into_iter().map(|it| {
-                                                        let id = it.id.clone();
-                                                        let label = it.display_title();
-                                                        view! { <option value=id>{label}</option> }
-                                                    }).collect_view()}
-                                                </select></label>
-                                            <button class="btn primary" on:click=move |_| {
-                                                let fid = open_id.get();
-                                                let iid = pick_item.get();
-                                                if iid.is_empty() { toast(ctx, "先选作品"); return; }
-                                                spawn_local(async move {
-                                                    let body = serde_json::json!({ "itemId": iid });
-                                                    match api::post::<_, serde_json::Value>(&format!("/api/v1/families/{fid}/items"), &body).await {
-                                                        Ok(_) => { toast(ctx, "已加入家庭相册"); load_detail(fid.clone()); reload(); }
-                                                        Err(e) => fail(ctx, e),
-                                                    }
-                                                });
-                                            }>"加入相册"</button>
+                                            <button class="btn primary" on:click=open_browse>"浏览"</button>
+                                            <span class="muted small">{move || format!("已选 {} 件", browse_picked.get().len())}</span>
                                         </div>
                                     })}
+                                    <Show when=move || browse_open.get()>
+                                        <div class="overlay" on:click=move |_| close_browse()>
+                                            <div class="panel wide" on:click=|ev: web_sys::MouseEvent| ev.stop_propagation()>
+                                                <div class="panel-head">
+                                                    <b>"选择照片"</b>
+                                                    <button class="btn ghost" on:click=move |_| close_browse()>"×"</button>
+                                                </div>
+                                                <div class="panel-body">
+                                                    <div class="grid" style="max-height:60vh; overflow:auto;">
+                                                        {move || add_items.get().into_iter().map(|it| {
+                                                            let id = it.id.clone();
+                                                            let sid = it.id.clone();
+                                                            let bid = it.id.clone();
+                                                            let img = format!("/f/{}?w=320", it.image_name);
+                                                            let title = it.display_title();
+                                                            view! {
+                                                                <div class="card" class:sel=move || browse_picked.get().contains(&sid)
+                                                                    on:click=move |_| toggle_browse(id.clone())>
+                                                                    <div class="thumb">
+                                                                        <img src=img loading="lazy" alt=""/>
+                                                                        {move || browse_picked.get().iter().position(|x| x == &bid).map(|i| i + 1)
+                                                                            .map(|n| view! { <span class="badge selno">{n.to_string()}</span> })}
+                                                                    </div>
+                                                                    <div class="meta"><b>{title}</b></div>
+                                                                </div>
+                                                            }
+                                                        }).collect_view()}
+                                                    </div>
+                                                    {move || add_items.get().is_empty().then(|| view! {
+                                                        <div class="empty">"自己的相册里还没有照片"</div>
+                                                    })}
+                                                    <div class="row" style="justify-content:flex-end; gap:8px; margin-top:12px;">
+                                                        <button class="btn" on:click=move |_| close_browse()>"取消"</button>
+                                                        <button class="btn primary" disabled=move || browse_picked.get().is_empty()
+                                                            on:click=confirm_browse>"确定"</button>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </Show>
                                     <p class="muted small">"创建者与可编辑成员可以加入或移出作品；只读成员仅能查看。"</p>
 
                                     <div class="sub-title">"成员"</div>
