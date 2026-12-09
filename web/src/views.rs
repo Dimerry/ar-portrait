@@ -137,13 +137,50 @@ pub fn fail(ctx: Ctx, e: api::ApiError) {
     toast(ctx, e.message);
 }
 
+fn scan_document() -> Option<web_sys::Document> {
+    web_sys::window().and_then(|w| w.document())
+}
+
+/// 扫描时把浏览器 UI 收起来。必须由用户手势同步调用。
+/// 同时把 theme-color 改成黑色，让 Android 状态栏与扫描背景一致。
+fn set_scan_theme(scanning: bool) {
+    if let Some(doc) = scan_document() {
+        if let Ok(Some(meta)) = doc.query_selector("meta[name=theme-color]") {
+            let _ = meta.set_attribute("content", if scanning { "#000000" } else { "#f5f6f8" });
+        }
+    }
+}
+
+fn request_scan_fullscreen() {
+    if let Some(doc) = scan_document() {
+        if doc.fullscreen_element().is_none() {
+            if let Some(el) = doc.document_element() {
+                let _ = el.request_fullscreen();
+            }
+        }
+    }
+    set_scan_theme(true);
+}
+
+fn exit_scan_fullscreen() {
+    if let Some(doc) = scan_document() {
+        if doc.fullscreen_element().is_some() {
+            let _ = doc.exit_fullscreen();
+        }
+    }
+    set_scan_theme(false);
+}
+
 /// 主页面标题右侧共用的全屏扫描入口。
 #[component]
 pub fn ScanButton(ctx: Ctx) -> impl IntoView {
     view! {
         <button class="btn scan-btn" type="button" title="进入全屏扫描识别"
             aria-label="进入全屏扫描识别"
-            on:click=move |_| ctx.scan_open.set(true)>
+            on:click=move |_| {
+                request_scan_fullscreen();
+                ctx.scan_open.set(true);
+            }>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
                 <path d="M4 8V5a1 1 0 011-1h3M16 4h3a1 1 0 011 1v3M20 16v3a1 1 0 01-1 1h-3M8 20H5a1 1 0 01-1-1v-3"/>
                 <path d="M4 12h16"/>
@@ -3535,6 +3572,7 @@ fn ScanOverlay(ctx: Ctx) -> impl IntoView {
             if closing.replace(true) {
                 return;
             }
+            exit_scan_fullscreen();
             ctx.scan_open.set(false);
             if pushed.replace(false) {
                 if let Ok(h) = window().history() {
@@ -3662,7 +3700,10 @@ fn ScanOverlay(ctx: Ctx) -> impl IntoView {
             }));
         });
     }
-    on_cleanup(run_scan_cleanup);
+    on_cleanup(move || {
+        run_scan_cleanup();
+        exit_scan_fullscreen();
+    });
 
     let cancel_up = cancel_press.clone();
     let cancel_leave = cancel_press.clone();
