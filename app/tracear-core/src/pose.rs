@@ -294,7 +294,7 @@ pub fn estimate_pose(
 /// Online focal estimation from the plane's self-calibration constraints
 /// (each sufficiently tilted view yields up to two estimates of f).
 pub struct FocalEstimator {
-    /// Valid f/width ratio samples (bounded ring).
+    /// Valid f/long-side ratio samples (bounded ring).
     samples: Vec<f64>,
     pos: usize,
     observed: usize,
@@ -323,15 +323,35 @@ impl FocalEstimator {
 
     /// Freezes the estimate at `ratio` (from hardware intrinsics and the
     /// current zoom). Observations are ignored until [`unlock`](Self::unlock).
+    ///
+    /// A changed lock discards self-calibration samples collected for a
+    /// previous ratio: they may belong to another zoom level or lens.
     pub fn lock(&mut self, ratio: f64) {
-        if ratio.is_finite() && ratio > 0.0 {
-            self.locked = Some(ratio);
+        if !ratio.is_finite() || ratio <= 0.0 || self.locked == Some(ratio) {
+            return;
+        }
+        self.locked = Some(ratio);
+        self.reset_samples();
+    }
+
+    /// Resumes self-calibration after a lock.
+    ///
+    /// The last locked value stays served until fresh observations replace it,
+    /// so clearing a lock cannot make the overlay jump back to the default.
+    /// Samples collected before the lock are discarded because they may
+    /// predate a zoom change.
+    pub fn unlock(&mut self) {
+        if let Some(ratio) = self.locked.take() {
+            self.served = Some(ratio);
+            self.reset_samples();
         }
     }
 
-    /// Resumes self-calibration from the existing samples.
-    pub fn unlock(&mut self) {
-        self.locked = None;
+    fn reset_samples(&mut self) {
+        self.samples.clear();
+        self.pos = 0;
+        self.observed = 0;
+        self.next_recompute = 12;
     }
 
     pub fn is_locked(&self) -> bool {
@@ -548,7 +568,8 @@ mod tests {
         assert!(est.is_locked());
         est.unlock();
         assert!(!est.is_locked());
-        // No samples were collected while locked, so the default is served.
-        assert_eq!(est.estimate(), DEFAULT_FOCAL_RATIO);
+        // The last locked value stays served, and pre-lock samples are gone.
+        assert_eq!(est.estimate(), 0.65);
+        assert!(est.samples.is_empty());
     }
 }

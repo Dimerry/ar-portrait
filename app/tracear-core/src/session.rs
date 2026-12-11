@@ -5,7 +5,7 @@
 use crate::filter::{FilteredPose, PoseFilter, PoseFilterConfig};
 use crate::image::GrayImage;
 use crate::marker::CompiledMarker;
-use crate::pipeline::{Pipeline, PipelineResult};
+use crate::pipeline::{MatchRecord, Pipeline, PipelineResult};
 use crate::pose::{
     estimate_pose, marker_from_object, FocalEstimator, Intrinsics, Pose, DEFAULT_FOCAL_RATIO,
 };
@@ -50,12 +50,25 @@ pub struct Session {
     pub config: SessionConfig,
     focal: FocalEstimator,
     states: Vec<MarkerPoseState>,
+    /// Capture timestamp and frame size of the pending half-frame
+    /// (begin/end split).
+    pending_t: f64,
+    pending_w: usize,
+    pending_h: usize,
 }
 
 impl Session {
     pub fn new(config: SessionConfig) -> Self {
         let focal = FocalEstimator::new(config.default_focal_ratio);
-        Self { pipeline: Pipeline::new(), focal, states: Vec::new(), config }
+        Self {
+            pipeline: Pipeline::new(),
+            focal,
+            states: Vec::new(),
+            config,
+            pending_t: 0.0,
+            pending_w: 0,
+            pending_h: 0,
+        }
     }
 
     pub fn add_marker(&mut self, marker: CompiledMarker, phys_width: f64) -> usize {
@@ -77,18 +90,30 @@ impl Session {
         self.pipeline.marker_count()
     }
 
-    /// Current focal estimate as f / frame_width.
+    /// Current focal estimate as f / long side of the frame.
     pub fn focal_ratio(&self) -> f64 {
         self.focal.estimate()
     }
 
-    /// Freezes the focal estimate at `ratio` (hardware focal × current zoom).
-    /// Observations are ignored until [`clear_focal_ratio`](Self::clear_focal_ratio).
-    pub fn set_focal_ratio(&mut self, ratio: f64) {
-        self.focal.lock(ratio);
+    /// Whether the focal estimate is externally locked. A lock survives
+    /// [`reset`](Self::reset) and is only released by
+    /// [`clear_focal_ratio`](Self::clear_focal_ratio).
+    pub fn is_focal_locked(&self) -> bool {
+        self.focal.is_locked()
     }
 
-    /// Resumes focal self-calibration.
+    /// Freezes the focal estimate at `ratio` (hardware focal × current zoom).
+    /// Non-finite or non-positive values clear the lock and resume
+    /// self-calibration. Observations are ignored while locked.
+    pub fn set_focal_ratio(&mut self, ratio: f64) {
+        if ratio.is_finite() && ratio > 0.0 {
+            self.focal.lock(ratio);
+        } else {
+            self.focal.unlock();
+        }
+    }
+
+    /// Resumes focal self-calibration from the existing samples.
     pub fn clear_focal_ratio(&mut self) {
         self.focal.unlock();
     }
@@ -103,8 +128,34 @@ impl Session {
     }
 
     pub fn process(&mut self, frame: &GrayImage, t_ms: f64) -> Vec<SessionResult> {
-        let results = self.pipeline.process(frame, t_ms);
-        let k = Intrinsics::from_focal_ratio(self.focal.estimate(), frame.w as f64, frame.h as f64);
+        self.process_begin(frame, t_ms);
+        self.process_end_cpu()
+    }
+
+    /// Phase A of a frame; see [`process_end`](Self::process_end).
+    pub fn process_begin(&mut self, frame: &GrayImage, t_ms: f64) {
+        self.pending_t = t_ms;
+        self.pending_w = frame.w;
+        self.pending_h = frame.h;
+        self.pipeline.process_begin(frame, t_ms);
+    }
+
+    /// Phase B with in-engine matching (CPU fallback).
+    pub fn process_end_cpu(&mut self) -> Vec<SessionResult> {
+        let results = self.pipeline.process_end_cpu();
+        self.finish_results(results)
+    }
+
+    /// Phase B with externally computed candidate matches.
+    pub fn process_end(&mut self, records: &[MatchRecord]) -> Vec<SessionResult> {
+        let results = self.pipeline.process_end(records);
+        self.finish_results(results)
+    }
+
+    fn finish_results(&mut self, results: Vec<PipelineResult>) -> Vec<SessionResult> {
+        let t_ms = self.pending_t;
+        let (fw, fh) = (self.pending_w, self.pending_h);
+        let k = Intrinsics::from_focal_ratio(self.focal.estimate(), fw as f64, fh as f64);
         let mut out = Vec::with_capacity(results.len());
         for (i, r) in results.into_iter().enumerate() {
             let state = &mut self.states[i];
@@ -120,7 +171,7 @@ impl Session {
                     // matters, since a wrong focal makes off-plane content
                     // swim as the viewpoint translates).
                     let h_obj = h * marker_from_object(mw, mh, state.phys_width);
-                    self.focal.observe(&h_obj, frame.w as f64, frame.h as f64);
+                    self.focal.observe(&h_obj, fw as f64, fh as f64);
                     if let Some(p) =
                         estimate_pose(h, mw, mh, state.phys_width, &k, state.last_pose.as_ref())
                     {
@@ -246,5 +297,133 @@ mod tests {
         let hc = crate::homography::project(&h_gt, 160.0, 160.0);
         let err = ((center.0 - hc.0).powi(2) + (center.1 - hc.1).powi(2)).sqrt();
         assert!(err < 3.0, "center reprojection error = {err:.2} px");
+    }
+
+    #[test]
+    fn split_process_matches_monolithic() {
+        let marker_img = synthetic::textured_image(320, 320, 7);
+        let mut mono = Session::new(SessionConfig::default());
+        mono.add_marker(compile_marker(&marker_img, &CompileConfig::default()), 1.0);
+        let mut split = Session::new(SessionConfig::default());
+        split.add_marker(compile_marker(&marker_img, &CompileConfig::default()), 1.0);
+        let h_gt = synthetic::trajectory_homography(320.0, 320.0, 640.0, 480.0, 0.4);
+        let bg = synthetic::textured_image(640, 480, 42);
+
+        for f in 0..12u64 {
+            let mut frame = warp_onto_aa(&marker_img, &h_gt.try_inverse().unwrap(), &bg);
+            synthetic::add_gaussian_noise(&mut frame, 2.0, 1000 + f);
+            let t = f as f64 * 33.0;
+            let a = mono.process(&frame, t);
+            split.process_begin(&frame, t);
+            let b = split.process_end_cpu();
+            assert_eq!(a.len(), b.len());
+            for (x, y) in a.iter().zip(b.iter()) {
+                assert_eq!(x.tracking.status, y.tracking.status, "frame {f}");
+                assert_eq!(x.tracking.n_good, y.tracking.n_good, "frame {f}");
+                match (&x.tracking.homography, &y.tracking.homography) {
+                    (Some(ha), Some(hb)) => assert!((ha - hb).norm() < 1e-9, "frame {f}"),
+                    (None, None) => {}
+                    _ => panic!("frame {f}: homography presence differs"),
+                }
+                match (&x.pose, &y.pose) {
+                    (Some(pa), Some(pb)) => {
+                        assert!((pa.translation - pb.translation).norm() < 1e-9, "frame {f}")
+                    }
+                    (None, None) => {}
+                    _ => panic!("frame {f}: pose presence differs"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn split_end_with_cpu_matches_equals_cpu_path() {
+        use crate::matcher::match_descriptors;
+
+        let marker_img = synthetic::textured_image(320, 320, 7);
+        let mut cpu = Session::new(SessionConfig::default());
+        cpu.add_marker(compile_marker(&marker_img, &CompileConfig::default()), 1.0);
+        let mut ext = Session::new(SessionConfig::default());
+        ext.add_marker(compile_marker(&marker_img, &CompileConfig::default()), 1.0);
+        let h_gt = synthetic::trajectory_homography(320.0, 320.0, 640.0, 480.0, 0.4);
+        let bg = synthetic::textured_image(640, 480, 42);
+        let mut frame = warp_onto_aa(&marker_img, &h_gt.try_inverse().unwrap(), &bg);
+        synthetic::add_gaussian_noise(&mut frame, 2.0, 7);
+
+        let a = cpu.process(&frame, 0.0);
+        ext.process_begin(&frame, 0.0);
+        let cfg = &ext.pipeline.detector_config;
+        let (max_dist, ratio, second_px) = (cfg.match_max_dist, cfg.match_ratio, cfg.second_dist_px);
+        let feats = ext.pipeline.pending_features().expect("pending features");
+        let mut records = Vec::new();
+        for &i in ext.pipeline.pending_attempts() {
+            let m = ext.pipeline.marker(i).unwrap();
+            for mt in match_descriptors(
+                &feats.descriptors,
+                &m.descriptors,
+                &m.positions,
+                max_dist,
+                ratio,
+                second_px,
+            ) {
+                records.push(MatchRecord {
+                    marker: i as u32,
+                    query: mt.query,
+                    train: mt.train,
+                    distance: mt.distance,
+                });
+            }
+        }
+        let b = ext.process_end(&records);
+        assert_eq!(a.len(), b.len());
+        assert_eq!(a[0].tracking.status, b[0].tracking.status);
+        assert_eq!(a[0].tracking.n_good, b[0].tracking.n_good);
+    }
+
+    #[test]
+    fn out_of_range_match_records_are_ignored() {
+        let marker_img = synthetic::textured_image(320, 320, 7);
+        let mut session = Session::new(SessionConfig::default());
+        session.add_marker(compile_marker(&marker_img, &CompileConfig::default()), 1.0);
+        let h_gt = synthetic::trajectory_homography(320.0, 320.0, 640.0, 480.0, 0.4);
+        let bg = synthetic::textured_image(640, 480, 42);
+        let mut frame = warp_onto_aa(&marker_img, &h_gt.try_inverse().unwrap(), &bg);
+        synthetic::add_gaussian_noise(&mut frame, 2.0, 3);
+
+        session.process_begin(&frame, 0.0);
+        let records = [
+            MatchRecord { marker: 99, query: 0, train: 0, distance: 1 }, // no such marker
+            MatchRecord { marker: 0, query: 100_000, train: 0, distance: 1 }, // no such query
+            MatchRecord { marker: 0, query: 0, train: 100_000, distance: 1 }, // no such train
+        ];
+        let res = session.process_end(&records); // must not panic
+        assert_eq!(res.len(), 1);
+    }
+
+    #[test]
+    fn focal_lock_survives_reset_and_is_explicitly_released() {
+        let mut session = Session::new(SessionConfig::default());
+        assert!(!session.is_focal_locked());
+
+        session.set_focal_ratio(0.9);
+        assert!(session.is_focal_locked());
+        assert_eq!(session.focal_ratio(), 0.9);
+
+        session.reset();
+        assert!(session.is_focal_locked(), "reset must not change the caller's zoom lock");
+        assert_eq!(session.focal_ratio(), 0.9);
+
+        // Non-finite / non-positive input clears the lock (the documented
+        // contract of the wasm and JNI wrappers); the last locked value keeps
+        // being served until recalibration replaces it.
+        session.set_focal_ratio(f64::NAN);
+        assert!(!session.is_focal_locked());
+        assert_eq!(session.focal_ratio(), 0.9);
+
+        session.set_focal_ratio(0.8);
+        assert!(session.is_focal_locked());
+        session.set_focal_ratio(0.0);
+        assert!(!session.is_focal_locked());
+        assert_eq!(session.focal_ratio(), 0.8);
     }
 }

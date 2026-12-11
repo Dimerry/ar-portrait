@@ -12,11 +12,36 @@
 //! round-robin turns, so a 10-target session costs the same per frame as a
 //! 2-target one — only time-to-first-acquire of an idle target grows.
 
-use crate::detector::{detect_marker_in, extract_frame_features, DetectorConfig};
+use crate::detector::{
+    detect_marker_from_candidates, detect_marker_in, extract_frame_features, DetectorConfig,
+    FrameFeatures,
+};
 use crate::image::GrayImage;
 use crate::marker::CompiledMarker;
+use crate::matcher::Match;
 use crate::tracker::{track_frame, TrackMode, TrackState, TrackerConfig};
 use nalgebra::Matrix3;
+
+/// One externally computed candidate match, tagged with its marker.
+#[derive(Clone, Copy, Debug)]
+pub struct MatchRecord {
+    pub marker: u32,
+    pub query: u32,
+    pub train: u32,
+    pub distance: u32,
+}
+
+/// State kept between the two halves of a frame so matching can happen
+/// outside the engine (e.g. on the GPU) without re-extracting features.
+struct PendingFrame {
+    t: f64,
+    feats: FrameFeatures,
+    attempts: Vec<usize>,
+    /// Tracking results from phase A (pass 1), merged with detections in B.
+    tracked_out: Vec<Option<PipelineResult>>,
+    /// Number of visible tracked targets after duplicate planning.
+    tracked_count: usize,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MarkerStatus {
@@ -456,6 +481,8 @@ pub struct Pipeline {
     frame_index: u64,
     /// Diagnostic: marker indices that attempted full detection last frame.
     pub last_detect_indices: Vec<usize>,
+    /// Frame split across `process_begin` / `process_end` (external matching).
+    pending: Option<PendingFrame>,
 }
 
 impl Pipeline {
@@ -474,6 +501,7 @@ impl Pipeline {
             priority_cursor: 0,
             frame_index: 0,
             last_detect_indices: Vec::new(),
+            pending: None,
         }
     }
 
@@ -511,6 +539,17 @@ impl Pipeline {
         self.detect_cursor = 0;
         self.priority_cursor = 0;
         self.frame_index = 0;
+        self.pending = None;
+    }
+
+    /// Access to the frame features of the pending half-frame, if any.
+    pub fn pending_features(&self) -> Option<&FrameFeatures> {
+        self.pending.as_ref().map(|p| &p.feats)
+    }
+
+    /// Marker indices that need detection this frame.
+    pub fn pending_attempts(&self) -> &[usize] {
+        self.pending.as_ref().map(|p| p.attempts.as_slice()).unwrap_or(&[])
     }
 
     /// Stateless one-shot detection on a still image (detectImage API).
@@ -547,6 +586,24 @@ impl Pipeline {
     /// (a detection frame takes ~5x a tracking frame), and the tracker's
     /// motion prediction must be scaled by the real time gap.
     pub fn process(&mut self, frame: &GrayImage, t: f64) -> Vec<PipelineResult> {
+        self.process_begin(frame, t);
+        self.process_end_cpu()
+    }
+
+    /// Phase A of a frame: tracking, detection scheduling and one shared
+    /// frame-feature extraction. The half-frame is kept for
+    /// [`process_end`](Self::process_end) (external matching) or
+    /// [`process_end_cpu`](Self::process_end_cpu). Returns the tracking
+    /// snapshot (final results come from the end call).
+    ///
+    /// Begin/end must be paired: calling this again before an end call
+    /// discards the previous half-frame (the tracker state is already
+    /// advanced, so only the detection half is lost).
+    pub fn process_begin(&mut self, frame: &GrayImage, t: f64) -> Vec<PipelineResult> {
+        debug_assert!(
+            self.pending.is_none(),
+            "process_begin called twice without process_end/process_end_cpu"
+        );
         let n = self.markers.len();
         // The tracker wants a lightly blurred frame plus its half-resolution
         // downsample (coarse stage); build once, shared across markers.
@@ -644,32 +701,94 @@ impl Pipeline {
         self.priority_cursor = next_priority;
         self.detect_cursor = next_detect;
 
-        // Pass 3: run the attempts against one shared feature extraction.
-        // Acquisitions count toward max_tracked as they land, so an exclusive
-        // session never acquires two targets in the same frame.
+        // Pass 3 setup: attempts share one feature extraction, and the frame
+        // is kept for the end call so matching can run outside the engine.
         self.last_detect_indices = attempts.clone();
-        if !attempts.is_empty() {
-            let feats = extract_frame_features(frame, &self.detector_config);
-            let mut tracked_now = tracked_count;
-            for &i in &attempts {
-                if self.schedule.max_tracked > 0 && tracked_now >= self.schedule.max_tracked {
-                    break;
-                }
-                if let Some(d) = detect_marker_in(&self.markers[i], &feats, &self.detector_config) {
-                    self.states[i] = Some(TrackState::new(d.homography, t));
-                    self.lost_age[i] = 0;
-                    tracked_now += 1;
-                    out[i] = Some(PipelineResult {
-                        status: MarkerStatus::Detected,
-                        homography: Some(d.homography),
-                        n_good: d.inliers,
-                        n_total: d.matches,
-                        quality: (d.inliers as f32 / 40.0).min(1.0),
-                    });
-                }
+        let feats = if attempts.is_empty() {
+            FrameFeatures { positions: Vec::new(), descriptors: Vec::new() }
+        } else {
+            extract_frame_features(frame, &self.detector_config)
+        };
+        self.pending = Some(PendingFrame { t, feats, attempts, tracked_out: out, tracked_count });
+        tracked_snapshot
+    }
+
+    /// Phase B with in-engine (CPU) matching: the original behavior.
+    pub fn process_end_cpu(&mut self) -> Vec<PipelineResult> {
+        let Some(p) = self.pending.take() else { return Vec::new() };
+        let mut out = p.tracked_out;
+        let mut tracked_now = p.tracked_count;
+        for &i in &p.attempts {
+            if self.schedule.max_tracked > 0 && tracked_now >= self.schedule.max_tracked {
+                break;
+            }
+            if let Some(d) = detect_marker_in(&self.markers[i], &p.feats, &self.detector_config) {
+                self.states[i] = Some(TrackState::new(d.homography, p.t));
+                self.lost_age[i] = 0;
+                tracked_now += 1;
+                out[i] = Some(PipelineResult {
+                    status: MarkerStatus::Detected,
+                    homography: Some(d.homography),
+                    n_good: d.inliers,
+                    n_total: d.matches,
+                    quality: (d.inliers as f32 / 40.0).min(1.0),
+                });
             }
         }
+        self.finish_results(out)
+    }
 
+    /// Phase B with externally computed candidate matches (e.g. a GPU
+    /// matcher). Records are grouped by marker; the same de-duplication and
+    /// RANSAC tail as the CPU path runs here.
+    ///
+    /// Records are untrusted input: entries with an out-of-range marker,
+    /// query or train index are ignored rather than panicking.
+    pub fn process_end(&mut self, records: &[MatchRecord]) -> Vec<PipelineResult> {
+        let Some(p) = self.pending.take() else { return Vec::new() };
+        let mut per_marker: Vec<Vec<Match>> =
+            (0..self.markers.len()).map(|_| Vec::new()).collect();
+        let n_queries = p.feats.positions.len();
+        for r in records {
+            let Some(marker) = self.markers.get(r.marker as usize) else { continue };
+            if r.query as usize >= n_queries || r.train as usize >= marker.descriptors.len() {
+                continue;
+            }
+            per_marker[r.marker as usize].push(Match {
+                query: r.query,
+                train: r.train,
+                distance: r.distance,
+            });
+        }
+        let mut out = p.tracked_out;
+        let mut tracked_now = p.tracked_count;
+        for &i in &p.attempts {
+            if self.schedule.max_tracked > 0 && tracked_now >= self.schedule.max_tracked {
+                break;
+            }
+            if let Some(d) = detect_marker_from_candidates(
+                &self.markers[i],
+                &p.feats,
+                &per_marker[i],
+                &self.detector_config,
+            ) {
+                self.states[i] = Some(TrackState::new(d.homography, p.t));
+                self.lost_age[i] = 0;
+                tracked_now += 1;
+                out[i] = Some(PipelineResult {
+                    status: MarkerStatus::Detected,
+                    homography: Some(d.homography),
+                    n_good: d.inliers,
+                    n_total: d.matches,
+                    quality: (d.inliers as f32 / 40.0).min(1.0),
+                });
+            }
+        }
+        self.finish_results(out)
+    }
+
+    /// Merge detections into the tracking snapshot and arbitrate duplicates.
+    fn finish_results(&mut self, out: Vec<Option<PipelineResult>>) -> Vec<PipelineResult> {
         let mut results: Vec<PipelineResult> = out
             .into_iter()
             .map(|r| r.unwrap_or_else(not_found))

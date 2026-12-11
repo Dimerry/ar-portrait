@@ -70,11 +70,59 @@ export class Engine {
         return v2;
     }
     /**
+     * Matching constants: [max distance, ratio, second-best min distance px].
+     * @returns {Float64Array}
+     */
+    detector_params() {
+        const ret = wasm.engine_detector_params(this.__wbg_ptr);
+        var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v1;
+    }
+    /**
+     * Current served focal ratio (f / long side), locked or calibrated.
+     * @returns {number}
+     */
+    focal_ratio() {
+        const ret = wasm.engine_focal_ratio(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Whether the focal ratio is currently locked by the caller.
+     * @returns {boolean}
+     */
+    is_focal_locked() {
+        const ret = wasm.engine_is_focal_locked(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @returns {number}
      */
     marker_count() {
         const ret = wasm.engine_marker_count(this.__wbg_ptr);
         return ret >>> 0;
+    }
+    /**
+     * A marker's descriptors as 8 u32 words each (upload once, keep on GPU).
+     * @param {number} index
+     * @returns {Uint32Array}
+     */
+    marker_descriptors(index) {
+        const ret = wasm.engine_marker_descriptors(this.__wbg_ptr, index);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * A marker's descriptor positions as [x, y] f32 pairs (marker space).
+     * @param {number} index
+     * @returns {Float32Array}
+     */
+    marker_positions(index) {
+        const ret = wasm.engine_marker_positions(this.__wbg_ptr, index);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
     }
     /**
      * Marker native size as [width, height] for overlay drawing.
@@ -92,6 +140,96 @@ export class Engine {
         this.__wbg_ptr = ret;
         EngineFinalization.register(this, this.__wbg_ptr, this);
         return this;
+    }
+    /**
+     * Marker indices that need detection this frame.
+     * @returns {Uint32Array}
+     */
+    pending_attempts() {
+        const ret = wasm.engine_pending_attempts(this.__wbg_ptr);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * Descriptors of the pending frame, 8 u32 words each (Q × 8).
+     * @returns {Uint32Array}
+     */
+    pending_descriptors() {
+        const ret = wasm.engine_pending_descriptors(this.__wbg_ptr);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * Trained descriptor count per pending attempt (same order as attempts).
+     * @returns {Uint32Array}
+     */
+    pending_train_counts() {
+        const ret = wasm.engine_pending_train_counts(this.__wbg_ptr);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * Phase A on an RGBA frame: tracking + detection scheduling + shared
+     * feature extraction. Inspect the work with `pending_*` getters, then
+     * call `process_end` (external matches) or `process_end_cpu`.
+     * @param {Uint8Array} rgba
+     * @param {number} width
+     * @param {number} height
+     * @param {number} timestamp
+     */
+    process_begin_rgba(rgba, width, height, timestamp) {
+        const ptr0 = passArray8ToWasm0(rgba, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.engine_process_begin_rgba(this.__wbg_ptr, ptr0, len0, width, height, timestamp);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Phase A from a VideoFrame Y plane; see [`process_yplane`](Self::process_yplane).
+     * @param {Uint8Array} y
+     * @param {number} stride
+     * @param {number} width
+     * @param {number} height
+     * @param {number} out_width
+     * @param {number} out_height
+     * @param {number} timestamp
+     */
+    process_begin_yplane(y, stride, width, height, out_width, out_height, timestamp) {
+        const ptr0 = passArray8ToWasm0(y, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.engine_process_begin_yplane(this.__wbg_ptr, ptr0, len0, stride, width, height, out_width, out_height, timestamp);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Phase B with externally computed matches: flat records
+     * `[marker, query, train, distance]` (u32). Returns the same layout as
+     * `process_rgba`.
+     * @param {Uint32Array} records
+     * @returns {Float64Array}
+     */
+    process_end(records) {
+        const ptr0 = passArray32ToWasm0(records, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.engine_process_end(this.__wbg_ptr, ptr0, len0);
+        var v2 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v2;
+    }
+    /**
+     * Phase B with in-engine matching (CPU fallback for the split path).
+     * @returns {Float64Array}
+     */
+    process_end_cpu() {
+        const ret = wasm.engine_process_end_cpu(this.__wbg_ptr);
+        var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v1;
     }
     /**
      * Stateful processing of a live RGBA frame: detect<->track, pose
@@ -148,12 +286,21 @@ export class Engine {
     }
     /**
      * Freeze the focal estimate at `ratio` (f / long side), e.g. from the
-     * camera's hardware intrinsics and current zoom. `ratio <= 0` resumes
-     * self-calibration.
+     * camera's hardware intrinsics and current zoom. A finite `ratio > 0`
+     * locks; `ratio <= 0` resumes self-calibration. Non-finite input is
+     * ignored (NaN used to unlock accidentally, since `NaN > 0.0` is false).
      * @param {number} ratio
      */
     set_focal_ratio(ratio) {
         wasm.engine_set_focal_ratio(this.__wbg_ptr, ratio);
+    }
+    /**
+     * Max full-detection attempts per frame across all lost markers.
+     * 0 disables new detections (tracking still runs).
+     * @param {number} n
+     */
+    set_max_detect_per_frame(n) {
+        wasm.engine_set_max_detect_per_frame(this.__wbg_ptr, n);
     }
     /**
      * Cap the number of simultaneously tracked markers (0 = unlimited).
@@ -164,6 +311,13 @@ export class Engine {
      */
     set_max_tracked(n) {
         wasm.engine_set_max_tracked(this.__wbg_ptr, n);
+    }
+    /**
+     * Cap on recently-lost markers retried per frame (within the budget).
+     * @param {number} n
+     */
+    set_priority_attempts(n) {
+        wasm.engine_set_priority_attempts(this.__wbg_ptr, n);
     }
 }
 if (Symbol.dispose) Engine.prototype[Symbol.dispose] = Engine.prototype.free;
@@ -217,6 +371,11 @@ const EngineFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_engine_free(ptr, 1));
 
+function getArrayF32FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getFloat32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
+}
+
 function getArrayF64FromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     return getFloat64ArrayMemory0().subarray(ptr / 8, ptr / 8 + len);
@@ -230,6 +389,14 @@ function getArrayU32FromWasm0(ptr, len) {
 function getArrayU8FromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     return getUint8ArrayMemory0().subarray(ptr / 1, ptr / 1 + len);
+}
+
+let cachedFloat32ArrayMemory0 = null;
+function getFloat32ArrayMemory0() {
+    if (cachedFloat32ArrayMemory0 === null || cachedFloat32ArrayMemory0.byteLength === 0) {
+        cachedFloat32ArrayMemory0 = new Float32Array(wasm.memory.buffer);
+    }
+    return cachedFloat32ArrayMemory0;
 }
 
 let cachedFloat64ArrayMemory0 = null;
@@ -258,6 +425,13 @@ function getUint8ArrayMemory0() {
         cachedUint8ArrayMemory0 = new Uint8Array(wasm.memory.buffer);
     }
     return cachedUint8ArrayMemory0;
+}
+
+function passArray32ToWasm0(arg, malloc) {
+    const ptr = malloc(arg.length * 4, 4) >>> 0;
+    getUint32ArrayMemory0().set(arg, ptr / 4);
+    WASM_VECTOR_LEN = arg.length;
+    return ptr;
 }
 
 function passArray8ToWasm0(arg, malloc) {
@@ -301,6 +475,7 @@ function __wbg_finalize_init(instance, module) {
     wasmInstance = instance;
     wasm = instance.exports;
     wasmModule = module;
+    cachedFloat32ArrayMemory0 = null;
     cachedFloat64ArrayMemory0 = null;
     cachedUint32ArrayMemory0 = null;
     cachedUint8ArrayMemory0 = null;

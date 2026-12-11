@@ -100,6 +100,29 @@ pub fn detect_marker_in(
         cfg.match_ratio,
         cfg.second_dist_px,
     );
+    finish_detection(marker, feats, matches, cfg)
+}
+
+/// Detection from externally computed candidate matches (e.g. a GPU matcher
+/// that already applied the max-distance, ratio and spatial-veto tests).
+/// Candidates are de-duplicated the same way as the CPU matcher (best query
+/// per train feature), then the shared RANSAC tail runs.
+pub fn detect_marker_from_candidates(
+    marker: &CompiledMarker,
+    feats: &FrameFeatures,
+    candidates: &[matcher::Match],
+    cfg: &DetectorConfig,
+) -> Option<Detection> {
+    let matches = matcher::dedupe(candidates, marker.descriptors.len());
+    finish_detection(marker, feats, matches, cfg)
+}
+
+fn finish_detection(
+    marker: &CompiledMarker,
+    feats: &FrameFeatures,
+    matches: Vec<matcher::Match>,
+    cfg: &DetectorConfig,
+) -> Option<Detection> {
     if matches.len() < cfg.min_inliers {
         return None;
     }

@@ -65,12 +65,17 @@ pub fn match_descriptors(
         }
         out.push(Match { query: qi as u32, train: best_i as u32, distance: best });
     }
-    // Keep only the best query per train feature.
+    dedupe(&out, train.len())
+}
+
+/// Keep only the best (lowest-distance) query per train feature.
+pub fn dedupe(matches: &[Match], train_len: usize) -> Vec<Match> {
+    let mut out = matches.to_vec();
     out.sort_by_key(|m| m.distance);
-    let mut used = vec![false; train.len()];
+    let mut used = vec![false; train_len];
     let mut deduped = Vec::with_capacity(out.len());
     for m in out {
-        if !used[m.train as usize] {
+        if (m.train as usize) < train_len && !used[m.train as usize] {
             used[m.train as usize] = true;
             deduped.push(m);
         }
