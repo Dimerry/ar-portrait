@@ -5,8 +5,8 @@
  * Sub-pixel tracking (M2) and pose/filtering (M3) slot in behind this same
  * API; `poseAt` stays null until M3.
  */
-import { Emitter } from "./events";
-import { mat4FromPose, quatAngle, quatSlerp } from "./math";
+import { Emitter } from "./events.js";
+import { mat4FromPose, quatAngle, quatSlerp } from "./math.js";
 /** Error from the SDK or its worker, with a stable machine-readable code. */
 export class TracearError extends Error {
     constructor(message, code) {
