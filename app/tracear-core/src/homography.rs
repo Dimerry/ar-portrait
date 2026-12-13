@@ -100,6 +100,85 @@ fn dlt_impl(src: &[(f64, f64)], dst: &[(f64, f64)], weights: Option<&[f64]>) -> 
     Some(h)
 }
 
+/// Solve an 8x8 linear system with Gauss-Jordan elimination and partial
+/// pivoting. Used by the minimal 4-point DLT: 8x8 is small enough that a
+/// stack array beats nalgebra's heap-allocated `DMatrix` + SVD by a wide
+/// margin, which matters because RANSAC runs this up to `max_iters` times.
+fn solve8(mut a: [[f64; 8]; 8], mut b: [f64; 8]) -> Option<[f64; 8]> {
+    for col in 0..8 {
+        let mut pivot = col;
+        let mut best = a[col][col].abs();
+        for row in col + 1..8 {
+            let v = a[row][col].abs();
+            if v > best {
+                best = v;
+                pivot = row;
+            }
+        }
+        if best < 1e-12 {
+            return None;
+        }
+        if pivot != col {
+            a.swap(pivot, col);
+            b.swap(pivot, col);
+        }
+        let inv = 1.0 / a[col][col];
+        for c in col..8 {
+            a[col][c] *= inv;
+        }
+        b[col] *= inv;
+        for row in 0..8 {
+            if row == col {
+                continue;
+            }
+            let f = a[row][col];
+            if f.abs() < 1e-18 {
+                continue;
+            }
+            for c in col..8 {
+                a[row][c] -= f * a[col][c];
+            }
+            b[row] -= f * b[col];
+        }
+    }
+    Some(b)
+}
+
+/// Minimal 4-point homography for RANSAC hypotheses. Normalised DLT (same
+/// conditioning as [`dlt`]) but with a fixed 8x8 solve instead of SVD.
+pub fn dlt4(src: &[(f64, f64)], dst: &[(f64, f64)]) -> Option<Matrix3<f64>> {
+    if src.len() != 4 || dst.len() != 4 {
+        return None;
+    }
+    let (t_src, sn) = normalize_points(src)?;
+    let (t_dst, dn) = normalize_points(dst)?;
+    let mut a = [[0.0f64; 8]; 8];
+    let mut b = [0.0f64; 8];
+    for i in 0..4 {
+        let (x, y) = sn[i];
+        let (u, v) = dn[i];
+        a[2 * i] = [x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y];
+        a[2 * i + 1] = [0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y];
+        b[2 * i] = u;
+        b[2 * i + 1] = v;
+    }
+    let h = solve8(a, b)?;
+    let hn = Matrix3::new(h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], 1.0);
+    let t_dst_inv = t_dst.try_inverse()?;
+    let mut hm = t_dst_inv * hn * t_src;
+    let h33 = hm[(2, 2)];
+    if h33.abs() > 1e-9 {
+        hm /= h33;
+    } else {
+        let f = hm.norm();
+        if f < 1e-12 {
+            return None;
+        }
+        hm /= f;
+    }
+    Some(hm)
+}
+
 fn collinear(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> bool {
     let area2 = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
     area2.abs() < 1.0 // pixel-scale threshold
@@ -118,20 +197,30 @@ fn sample_degenerate(pts: &[(f64, f64); 4]) -> bool {
     false
 }
 
-fn collect_inliers(h: &Matrix3<f64>, src: &[(f64, f64)], dst: &[(f64, f64)], t2: f64) -> Vec<usize> {
-    let mut v = Vec::new();
+#[inline]
+fn is_inlier(h: &Matrix3<f64>, src: (f64, f64), dst: (f64, f64), t2: f64) -> bool {
+    let p = h * Vector3::new(src.0, src.1, 1.0);
+    if p.z.abs() < 1e-9 {
+        return false;
+    }
+    let dx = p.x / p.z - dst.0;
+    let dy = p.y / p.z - dst.1;
+    dx * dx + dy * dy < t2
+}
+
+fn collect_inliers_into(
+    h: &Matrix3<f64>,
+    src: &[(f64, f64)],
+    dst: &[(f64, f64)],
+    t2: f64,
+    out: &mut Vec<usize>,
+) {
+    out.clear();
     for i in 0..src.len() {
-        let p = h * Vector3::new(src[i].0, src[i].1, 1.0);
-        if p.z.abs() < 1e-9 {
-            continue;
-        }
-        let dx = p.x / p.z - dst[i].0;
-        let dy = p.y / p.z - dst[i].1;
-        if dx * dx + dy * dy < t2 {
-            v.push(i);
+        if is_inlier(h, src[i], dst[i], t2) {
+            out.push(i);
         }
     }
-    v
 }
 
 /// Area (px^2) of the quad the marker corners map to under `h` (shoelace).
@@ -189,6 +278,11 @@ pub struct RansacResult {
     pub inliers: Vec<usize>,
 }
 
+/// Note: a preemptive "reject if the hypothesis has no support in a small
+/// random subset" stage was benchmarked and removed. It saved ~3% of the
+/// multi-target wall time but measurably reduced recalls for 80–140 px
+/// targets under dim/noisy light. The fixed-size 8x8 minimal solve below is
+/// the safe speedup: it changes no sampling or scoring behaviour.
 pub fn ransac(
     src: &[(f64, f64)],
     dst: &[(f64, f64)],
@@ -204,6 +298,7 @@ pub fn ransac(
     let mut rng = XorShift64::new(seed);
     let t2 = thresh_px * thresh_px;
     let mut best_inliers: Vec<usize> = Vec::new();
+    let mut inlier_buf: Vec<usize> = Vec::with_capacity(n);
     let mut iters = max_iters;
     let mut iter = 0;
     while iter < iters {
@@ -222,10 +317,10 @@ pub fn ransac(
         if sample_degenerate(&s) || sample_degenerate(&d) {
             continue;
         }
-        let Some(h) = dlt(&s, &d) else { continue };
-        let inliers = collect_inliers(&h, src, dst, t2);
-        if inliers.len() > best_inliers.len() {
-            best_inliers = inliers;
+        let Some(h) = dlt4(&s, &d) else { continue };
+        collect_inliers_into(&h, src, dst, t2, &mut inlier_buf);
+        if inlier_buf.len() > best_inliers.len() {
+            std::mem::swap(&mut best_inliers, &mut inlier_buf);
             // Adaptive termination (99% confidence).
             let w = best_inliers.len() as f64 / n as f64;
             let denom = (1.0 - w.powi(4)).max(1e-12).ln();
@@ -245,7 +340,8 @@ pub fn ransac(
         let s: Vec<_> = inliers.iter().map(|&i| src[i]).collect();
         let d: Vec<_> = inliers.iter().map(|&i| dst[i]).collect();
         let Some(h) = dlt(&s, &d) else { break };
-        let new_inliers = collect_inliers(&h, src, dst, t2);
+        let mut new_inliers = Vec::with_capacity(n);
+        collect_inliers_into(&h, src, dst, t2, &mut new_inliers);
         if new_inliers.len() < 4 {
             break;
         }
@@ -299,6 +395,17 @@ mod tests {
         let dst: Vec<_> = src.iter().map(|&(x, y)| project(&h_gt, x, y)).collect();
         let h = dlt(&src, &dst).unwrap();
         assert!(max_transfer_error(&h, &h_gt, &src) < 1e-6);
+    }
+
+    #[test]
+    fn dlt4_matches_full_dlt_on_minimal_sample() {
+        let h_gt = sample_h();
+        let src = vec![(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)];
+        let dst: Vec<_> = src.iter().map(|&(x, y)| project(&h_gt, x, y)).collect();
+        let h_fast = dlt4(&src, &dst).unwrap();
+        let h_full = dlt(&src, &dst).unwrap();
+        assert!(max_transfer_error(&h_fast, &h_gt, &src) < 1e-6);
+        assert!(max_transfer_error(&h_fast, &h_full, &src) < 1e-6);
     }
 
     #[test]

@@ -5,7 +5,8 @@
 use crate::filter::{FilteredPose, PoseFilter, PoseFilterConfig};
 use crate::image::GrayImage;
 use crate::marker::CompiledMarker;
-use crate::pipeline::{MatchRecord, Pipeline, PipelineResult};
+use crate::pipeline::{DetectionRecord, MatchRecord, Pipeline, PipelineResult};
+use crate::roi::Roi;
 use crate::pose::{
     estimate_pose, marker_from_object, FocalEstimator, Intrinsics, Pose, DEFAULT_FOCAL_RATIO,
 };
@@ -128,16 +129,81 @@ impl Session {
     }
 
     pub fn process(&mut self, frame: &GrayImage, t_ms: f64) -> Vec<SessionResult> {
-        self.process_begin(frame, t_ms);
-        self.process_end_cpu()
+        self.process_roi(frame, t_ms, frame.w, frame.h, None)
+    }
+
+    /// One frame with optional ROI digital zoom. `frame` is the cropped
+    /// processed image; `full_w`/`full_h` are the full process-frame size;
+    /// `roi` is normalized to that full frame. Pose/focal use full-frame
+    /// homographies, so overlays are unaffected by the zoom.
+    pub fn process_roi(
+        &mut self,
+        frame: &GrayImage,
+        t_ms: f64,
+        full_w: usize,
+        full_h: usize,
+        roi: Option<Roi>,
+    ) -> Vec<SessionResult> {
+        self.pending_t = t_ms;
+        self.pending_w = full_w;
+        self.pending_h = full_h;
+        let results = self.pipeline.process_roi(frame, t_ms, full_w, full_h, roi);
+        self.finish_results(results)
+    }
+
+    /// Tracking-only frame for the two-worker architecture. Does not extract
+    /// frame features; [`pipeline.last_detect_indices`](Pipeline) lists the
+    /// markers an external detector worker should attempt. Detections come
+    /// back through [`apply_detections`](Self::apply_detections) and become
+    /// visible on the next tracking frame.
+    pub fn process_tracking(&mut self, frame: &GrayImage, t_ms: f64) -> Vec<SessionResult> {
+        self.process_tracking_roi(frame, t_ms, frame.w, frame.h, None)
+    }
+
+    pub fn process_tracking_roi(
+        &mut self,
+        frame: &GrayImage,
+        t_ms: f64,
+        full_w: usize,
+        full_h: usize,
+        roi: Option<Roi>,
+    ) -> Vec<SessionResult> {
+        self.pending_t = t_ms;
+        self.pending_w = full_w;
+        self.pending_h = full_h;
+        let results = self.pipeline.process_tracking_roi(frame, t_ms, full_w, full_h, roi);
+        self.finish_results(results)
+    }
+
+    /// Apply detections computed by an external detector worker. `t_ms` is
+    /// the capture timestamp of the frame the detector saw. Pose/filtering
+    /// are intentionally not run here: the next tracking frame computes them
+    /// at the current time, avoiding out-of-order filter timestamps.
+    pub fn apply_detections(&mut self, t_ms: f64, records: &[DetectionRecord]) {
+        for index in self.pipeline.apply_detections(t_ms, records) {
+            if let Some(state) = self.states.get_mut(index as usize) {
+                state.misses = 0;
+            }
+        }
     }
 
     /// Phase A of a frame; see [`process_end`](Self::process_end).
     pub fn process_begin(&mut self, frame: &GrayImage, t_ms: f64) {
+        self.process_begin_roi(frame, t_ms, frame.w, frame.h, None);
+    }
+
+    pub fn process_begin_roi(
+        &mut self,
+        frame: &GrayImage,
+        t_ms: f64,
+        full_w: usize,
+        full_h: usize,
+        roi: Option<Roi>,
+    ) {
         self.pending_t = t_ms;
-        self.pending_w = frame.w;
-        self.pending_h = frame.h;
-        self.pipeline.process_begin(frame, t_ms);
+        self.pending_w = full_w;
+        self.pending_h = full_h;
+        self.pipeline.process_begin_roi(frame, t_ms, full_w, full_h, roi);
     }
 
     /// Phase B with in-engine matching (CPU fallback).
@@ -195,8 +261,18 @@ impl Session {
 
     /// Stateless one-shot detection (detectImage API): raw pose, no filter.
     pub fn detect_only(&self, frame: &GrayImage) -> Vec<SessionResult> {
-        let results = self.pipeline.detect_only(frame);
-        let k = Intrinsics::from_focal_ratio(self.focal.estimate(), frame.w as f64, frame.h as f64);
+        self.detect_only_roi(frame, frame.w, frame.h, None)
+    }
+
+    pub fn detect_only_roi(
+        &self,
+        frame: &GrayImage,
+        full_w: usize,
+        full_h: usize,
+        roi: Option<Roi>,
+    ) -> Vec<SessionResult> {
+        let results = self.pipeline.detect_only_roi(frame, full_w, full_h, roi);
+        let k = Intrinsics::from_focal_ratio(self.focal.estimate(), full_w as f64, full_h as f64);
         results
             .into_iter()
             .enumerate()

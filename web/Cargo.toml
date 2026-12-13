@@ -1,6 +1,6 @@
 [package]
 name = "ar-portrait-web"
-version = "0.3.3"
+version = "0.3.4"
 edition = "2021"
 description = "AR Portrait 前端（Leptos CSR）"
 license = "MIT"

@@ -25,6 +25,12 @@ let engine = null;
 // onmessage is async; a control message can arrive while init() is pending.
 // Keep only the latest request — it reflects the caller's final intent.
 let pendingFocal = null;
+let roi = null;
+let detectionWorker = null;
+let dualActive = false;
+let detectionProcessSize = 320;
+let detectionRequestId = 0;
+let lastAppliedDetection = 0;
 let canvas = null;
 let ctx = null;
 // WebGL readback state: texImage2D(bitmap) + readPixels into ONE reused
@@ -325,8 +331,126 @@ function rgbaFromBitmap(bitmap, w, h) {
     bitmap.close();
     return new Uint8Array(ctx.getImageData(0, 0, w, h).data.buffer);
 }
+/** Processed ROI dimensions: scale the crop to the full process long side. */
+function roiOutDims(r, fullW, fullH) {
+    const rw = Math.max(1, r.width * fullW);
+    const rh = Math.max(1, r.height * fullH);
+    const target = Math.max(fullW, fullH);
+    const scale = target / Math.max(rw, rh);
+    return [Math.max(2, Math.round(rw * scale)), Math.max(2, Math.round(rh * scale))];
+}
+/** Enable/clear ROI. ROI uses the single-worker wasm path (no GPU/detector). */
+function applyRoi(value) {
+    if (!engine) {
+        roi = value;
+        return;
+    }
+    try {
+        if (value) {
+            engine.set_roi(value.x, value.y, value.width, value.height);
+        }
+        else {
+            engine.clear_roi();
+        }
+    }
+    catch (e) {
+        post({ type: "error", message: e instanceof Error ? e.message : String(e) });
+        return;
+    }
+    roi = value;
+    if (value) {
+        if (detectionWorker) {
+            try {
+                detectionWorker.terminate();
+            }
+            catch {
+                /* already gone */
+            }
+            detectionWorker = null;
+            dualActive = false;
+            post({ type: "workerMode", mode: "single" });
+        }
+        if (gpu) {
+            gpu = null;
+            destroyGpuBuffers();
+            post({ type: "gpuFallback", message: "ROI digital zoom uses the single-worker wasm path" });
+        }
+    }
+}
+function disableDetectionWorker(message) {
+    if (detectionWorker) {
+        try {
+            detectionWorker.terminate();
+        }
+        catch {
+            /* already gone */
+        }
+    }
+    detectionWorker = null;
+    dualActive = false;
+    if (message)
+        post({ type: "detectionFallback", message });
+    post({ type: "workerMode", mode: "single" });
+}
+function startDetectionWorker(markers, maxProcessSize) {
+    detectionProcessSize = Math.max(160, Math.min(1280, Math.round(maxProcessSize)));
+    try {
+        const worker = new Worker(new URL("./detect-worker.js", import.meta.url), {
+            type: "module",
+        });
+        detectionWorker = worker;
+        worker.onmessage = (ev) => {
+            const msg = ev.data;
+            if (msg.type === "ready") {
+                dualActive = true;
+                post({ type: "workerMode", mode: "dual" });
+            }
+            else if (msg.type === "detections") {
+                if (!dualActive || !engine)
+                    return;
+                if (msg.requestId <= lastAppliedDetection)
+                    return;
+                // A stale detection would teleport a target that has since moved.
+                if (performance.now() - msg.timestamp > 300)
+                    return;
+                lastAppliedDetection = msg.requestId;
+                try {
+                    engine.apply_detections(msg.records, msg.width, msg.height, msg.frameWidth, msg.frameHeight, msg.timestamp);
+                }
+                catch (e) {
+                    disableDetectionWorker(e instanceof Error ? e.message : String(e));
+                    return;
+                }
+                post({
+                    type: "detectionProcessed",
+                    ms: msg.ms,
+                    timestamp: msg.timestamp,
+                    requestId: msg.requestId,
+                    count: msg.records.length / 12,
+                });
+            }
+            else if (msg.type === "error") {
+                disableDetectionWorker(msg.message);
+            }
+        };
+        worker.onerror = (e) => disableDetectionWorker(e.message || "detection worker failed");
+        // The tracking engine already owns these buffers; the detector needs its
+        // own copies (markers are small, one-time init cost).
+        const copies = markers.map((b) => b.slice(0));
+        const init = {
+            type: "init",
+            markers: copies,
+            maxProcessSize: detectionProcessSize,
+        };
+        worker.postMessage(init, copies);
+    }
+    catch (e) {
+        disableDetectionWorker(e instanceof Error ? e.message : String(e));
+    }
+}
 self.onmessage = async (ev) => {
     const msg = ev.data;
+    let forwardFrame = null;
     try {
         if (msg.type === "init") {
             await init();
@@ -358,7 +482,12 @@ self.onmessage = async (ev) => {
                 });
                 pendingFocal = null;
             }
-            if (msg.preferGpu !== false) {
+            // The detection worker owns detection; the tracking worker does not
+            // need the GPU in dual mode (the detector can grow a GPU path later).
+            if (msg.roi) {
+                applyRoi(msg.roi);
+            }
+            if (msg.preferGpu !== false && !msg.dualWorker && !roi) {
                 gpu = await initGpu();
             }
             const markerSizes = [];
@@ -374,7 +503,15 @@ self.onmessage = async (ev) => {
                     markerSizes.push([size[0], size[1]]);
                 }
             }
-            post({ type: "ready", markerSizes, gpu: gpu !== null && gpu !== undefined });
+            if (msg.dualWorker && !roi) {
+                startDetectionWorker(msg.markers, msg.detectionProcessSize ?? 320);
+            }
+            post({
+                type: "ready",
+                markerSizes,
+                gpu: gpu !== null && gpu !== undefined,
+                dualWorker: msg.dualWorker === true && !roi,
+            });
         }
         else if (msg.type === "setFocalRatio") {
             if (!engine) {
@@ -392,6 +529,9 @@ self.onmessage = async (ev) => {
                 locked: msg.ratio !== null,
                 requestId: msg.requestId,
             });
+        }
+        else if (msg.type === "setRoi") {
+            applyRoi(msg.roi);
         }
         else if (msg.type === "frame") {
             if (!engine) {
@@ -417,25 +557,102 @@ self.onmessage = async (ev) => {
                     post({ type: "fallback" });
                     return;
                 }
+                // The detector needs its own reference to the same frame; clone is a
+                // cheap reference (the pixels stay shared). It is transferred to the
+                // detector after the tracking half consumes the original.
+                if (dualActive && msg.requestId === undefined) {
+                    try {
+                        forwardFrame = frame.clone();
+                    }
+                    catch {
+                        forwardFrame = null; // fall back to in-worker detection
+                    }
+                }
                 const size = frame.allocationSize({ rect });
                 const buf = new Uint8Array(size);
                 const layout = await frame.copyTo(buf, { rect });
                 frame.close();
                 const y = buf.subarray(layout[0].offset);
-                if (gpu) {
+                if (forwardFrame) {
+                    data = engine.process_tracking_yplane(y, layout[0].stride, rect.width, rect.height, msg.width, msg.height, msg.timestamp);
+                    const attempts = engine.last_detect_indices();
+                    if (attempts.length && detectionWorker) {
+                        const scale = Math.min(1, detectionProcessSize / Math.max(msg.width, msg.height));
+                        const detW = Math.max(2, Math.round(msg.width * scale));
+                        const detH = Math.max(2, Math.round(msg.height * scale));
+                        const requestId = ++detectionRequestId;
+                        const detectMsg = {
+                            type: "detect",
+                            videoFrame: forwardFrame,
+                            outWidth: detW,
+                            outHeight: detH,
+                            frameWidth: msg.width,
+                            frameHeight: msg.height,
+                            timestamp: msg.timestamp,
+                            requestId,
+                            attempts: Uint32Array.from(attempts),
+                        };
+                        detectionWorker.postMessage(detectMsg, [forwardFrame]);
+                        forwardFrame = null;
+                    }
+                }
+                else if (roi) {
+                    const [rw, rh] = roiOutDims(roi, msg.width, msg.height);
+                    data = engine.process_roi_yplane(y, layout[0].stride, rect.width, rect.height, msg.width, msg.height, rw, rh, msg.timestamp);
+                }
+                else if (gpu) {
                     engine.process_begin_yplane(y, layout[0].stride, rect.width, rect.height, msg.width, msg.height, msg.timestamp);
                     data = await finishFrame();
                 }
                 else {
                     data = engine.process_yplane(y, layout[0].stride, rect.width, rect.height, msg.width, msg.height, msg.timestamp);
                 }
+                if (forwardFrame) {
+                    forwardFrame.close();
+                    forwardFrame = null;
+                }
             }
             else {
                 const px = msg.bitmap ? rgbaFromBitmap(msg.bitmap, msg.width, msg.height) : new Uint8Array(msg.buf);
                 // Live frames run the stateful detect<->track pipeline; one-shot
                 // requests (detectImage) must not disturb tracking state.
-                if (msg.requestId !== undefined) {
-                    data = engine.detect_rgba(px, msg.width, msg.height);
+                if (msg.requestId === undefined && dualActive) {
+                    data = engine.process_tracking_rgba(px, msg.width, msg.height, msg.timestamp);
+                    const attempts = engine.last_detect_indices();
+                    if (attempts.length && detectionWorker) {
+                        const scale = Math.min(1, detectionProcessSize / Math.max(msg.width, msg.height));
+                        const detW = Math.max(2, Math.round(msg.width * scale));
+                        const detH = Math.max(2, Math.round(msg.height * scale));
+                        const requestId = ++detectionRequestId;
+                        const copy = px.slice();
+                        const detectMsg = {
+                            type: "detect",
+                            buf: copy.buffer,
+                            width: msg.width,
+                            height: msg.height,
+                            outWidth: detW,
+                            outHeight: detH,
+                            frameWidth: msg.width,
+                            frameHeight: msg.height,
+                            timestamp: msg.timestamp,
+                            requestId,
+                            attempts: Uint32Array.from(attempts),
+                        };
+                        detectionWorker.postMessage(detectMsg, [copy.buffer]);
+                    }
+                }
+                else if (msg.requestId !== undefined) {
+                    if (roi) {
+                        const [rw, rh] = roiOutDims(roi, msg.width, msg.height);
+                        data = engine.detect_roi_rgba(px, msg.width, msg.height, msg.width, msg.height, rw, rh);
+                    }
+                    else {
+                        data = engine.detect_rgba(px, msg.width, msg.height);
+                    }
+                }
+                else if (roi) {
+                    const [rw, rh] = roiOutDims(roi, msg.width, msg.height);
+                    data = engine.process_roi_rgba(px, msg.width, msg.height, msg.width, msg.height, rw, rh, msg.timestamp);
                 }
                 else if (gpu) {
                     engine.process_begin_rgba(px, msg.width, msg.height, msg.timestamp);
@@ -459,6 +676,14 @@ self.onmessage = async (ev) => {
     }
     catch (e) {
         const frameMsg = msg;
+        if (forwardFrame) {
+            try {
+                forwardFrame.close();
+            }
+            catch {
+                /* already closed */
+            }
+        }
         if (frameMsg.videoFrame) {
             // copyTo/allocationSize not usable here — degrade to the bitmap path.
             try {

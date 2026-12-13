@@ -10,6 +10,7 @@
 //!   stay inside the module that produced them.
 
 pub mod rng;
+pub mod roi;
 pub mod image;
 pub mod keypoint;
 pub mod fast;

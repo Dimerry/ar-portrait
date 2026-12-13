@@ -20,6 +20,16 @@ export class TracearError extends Error {
  *  poseValid, qx,qy,qz,qw, tx,ty,tz, vx,vy,vz, wx,wy,wz,
  *  posLagS, rotLagS, rqx,rqy,rqz,rqw, rtx,rty,rtz, focalRatio] */
 const RESULT_STRIDE = 37;
+function validRoi(roi) {
+    const vals = [roi.x, roi.y, roi.width, roi.height];
+    return (vals.every((v) => Number.isFinite(v)) &&
+        roi.x >= 0 &&
+        roi.y >= 0 &&
+        roi.width > 0 &&
+        roi.height > 0 &&
+        roi.x + roi.width <= 1.0001 &&
+        roi.y + roi.height <= 1.0001);
+}
 export class Tracear {
     constructor(config, worker, markerSizes) {
         this.emitter = new Emitter();
@@ -41,6 +51,8 @@ export class Tracear {
         this.focalRatioValue = 0;
         this.focalLockedValue = false;
         this.gpuBackend = false;
+        this.workerModeValue = "single";
+        this.roiValue = null;
         this.lastProcessW = 0;
         this.lastProcessH = 0;
         /** Fastest first: WebCodecs VideoFrame (Y plane read in the worker, no
@@ -49,6 +61,7 @@ export class Tracear {
         this.useVideoFramePath = typeof VideoFrame === "function";
         this.useBitmapPath = typeof createImageBitmap === "function" && typeof OffscreenCanvas === "function";
         this.config = { maxProcessSize: 640, lostAfterMisses: 8, ...config };
+        this.roiValue = config.roi ?? null;
         if (config.initialFocalRatio !== undefined && Number.isFinite(config.initialFocalRatio) && config.initialFocalRatio > 0) {
             this.focalRatioValue = config.initialFocalRatio;
             this.focalLockedValue = true;
@@ -88,6 +101,16 @@ export class Tracear {
                 this.gpuBackend = false;
                 this.emitter.emit("gpuFallback", { message: ev.data.message });
             }
+            else if (ev.data.type === "workerMode") {
+                this.workerModeValue = ev.data.mode;
+            }
+            else if (ev.data.type === "detectionProcessed") {
+                this.emitter.emit("detectionProcessed", ev.data);
+            }
+            else if (ev.data.type === "detectionFallback") {
+                this.workerModeValue = "single";
+                this.emitter.emit("detectionFallback", { message: ev.data.message });
+            }
             else if (ev.data.type === "fallback") {
                 // The VideoFrame fast path is unusable (format/API) — bitmaps next.
                 this.useVideoFramePath = false;
@@ -102,6 +125,9 @@ export class Tracear {
     static async create(config) {
         if (!config.targets.length)
             throw new Error("tracear: at least one target is required");
+        if (config.roi && !validRoi(config.roi)) {
+            throw new RangeError("tracear: roi must be finite, positive and inside the normalized frame (0..1)");
+        }
         const markers = [];
         for (const t of config.targets) {
             if (typeof t === "string") {
@@ -138,6 +164,11 @@ export class Tracear {
             widths,
             maxTracked: config.maxTracked ?? 0,
             preferGpu: config.preferGpu ?? true,
+            dualWorker: config.dualWorker ?? false,
+            ...(config.roi ? { roi: config.roi } : {}),
+            ...(config.detectionProcessSize !== undefined
+                ? { detectionProcessSize: config.detectionProcessSize }
+                : {}),
             ...(config.maxDetectPerFrame !== undefined
                 ? { maxDetectPerFrame: config.maxDetectPerFrame }
                 : {}),
@@ -298,6 +329,28 @@ export class Tracear {
     /** Matcher backend actually in use: WebGPU when available, else wasm. */
     get backend() {
         return this.gpuBackend ? "webgpu" : "wasm";
+    }
+    /** Actual worker layout: "dual" once the detection worker is ready,
+     * otherwise "single" (including fallback after a detection-worker error). */
+    get workerMode() {
+        return this.workerModeValue;
+    }
+    /** Current normalized ROI, or null when digital zoom is off. */
+    get roi() {
+        return this.roiValue;
+    }
+    /** Enable/clear ROI digital zoom at runtime. Coordinates are normalized to
+     * the full processed frame. ROI uses the single-worker wasm path. */
+    setRoi(roi) {
+        if (roi && !validRoi(roi)) {
+            throw new RangeError("tracear: ROI must be finite, positive and inside the normalized frame (0..1)");
+        }
+        this.roiValue = roi;
+        this.worker.postMessage({ type: "setRoi", roi });
+    }
+    /** Disable ROI digital zoom. */
+    clearRoi() {
+        this.setRoi(null);
     }
     /**
      * Freeze the focal estimate at `ratio` (f / long side), e.g. hardware focal

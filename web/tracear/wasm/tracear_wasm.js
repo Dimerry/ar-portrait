@@ -1,5 +1,135 @@
 /* @ts-self-types="./tracear_wasm.d.ts" */
 
+/**
+ * Stateless detector used by the second (detection) worker. It owns marker
+ * descriptors and the detector config only; no tracking, scheduling,
+ * filtering or duplicate suppression.
+ */
+export class Detector {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        DetectorFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_detector_free(ptr, 0);
+    }
+    /**
+     * @param {Uint8Array} bytes
+     * @returns {number}
+     */
+    add_marker(bytes) {
+        const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.detector_add_marker(this.__wbg_ptr, ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] >>> 0;
+    }
+    /**
+     * @param {Uint8Array} bytes
+     * @returns {Uint32Array}
+     */
+    add_markers(bytes) {
+        const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.detector_add_markers(this.__wbg_ptr, ptr0, len0);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v2 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v2;
+    }
+    /**
+     * Detect the requested marker indices in an RGBA frame.
+     * @param {Uint8Array} rgba
+     * @param {number} width
+     * @param {number} height
+     * @param {Uint32Array} attempts
+     * @returns {Float64Array}
+     */
+    detect_rgba(rgba, width, height, attempts) {
+        const ptr0 = passArray8ToWasm0(rgba, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArray32ToWasm0(attempts, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.detector_detect_rgba(this.__wbg_ptr, ptr0, len0, width, height, ptr1, len1);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v3 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v3;
+    }
+    /**
+     * RGBA variant that area-downscales to the requested output size first
+     * (used when the fast VideoFrame path is unavailable).
+     * @param {Uint8Array} rgba
+     * @param {number} width
+     * @param {number} height
+     * @param {number} out_width
+     * @param {number} out_height
+     * @param {Uint32Array} attempts
+     * @returns {Float64Array}
+     */
+    detect_rgba_scaled(rgba, width, height, out_width, out_height, attempts) {
+        const ptr0 = passArray8ToWasm0(rgba, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArray32ToWasm0(attempts, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.detector_detect_rgba_scaled(this.__wbg_ptr, ptr0, len0, width, height, out_width, out_height, ptr1, len1);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v3 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v3;
+    }
+    /**
+     * Detect the requested marker indices from a VideoFrame Y plane,
+     * area-downscaled to `out_width` x `out_height`.
+     * @param {Uint8Array} y
+     * @param {number} stride
+     * @param {number} width
+     * @param {number} height
+     * @param {number} out_width
+     * @param {number} out_height
+     * @param {Uint32Array} attempts
+     * @returns {Float64Array}
+     */
+    detect_yplane(y, stride, width, height, out_width, out_height, attempts) {
+        const ptr0 = passArray8ToWasm0(y, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArray32ToWasm0(attempts, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.detector_detect_yplane(this.__wbg_ptr, ptr0, len0, stride, width, height, out_width, out_height, ptr1, len1);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v3 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v3;
+    }
+    /**
+     * @returns {number}
+     */
+    marker_count() {
+        const ret = wasm.detector_marker_count(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    constructor() {
+        const ret = wasm.detector_new();
+        this.__wbg_ptr = ret;
+        DetectorFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+}
+if (Symbol.dispose) Detector.prototype[Symbol.dispose] = Detector.prototype.free;
+
 export class Engine {
     __destroy_into_raw() {
         const ptr = this.__wbg_ptr;
@@ -51,6 +181,29 @@ export class Engine {
         return v3;
     }
     /**
+     * Apply external detections to the tracking state. Records are 12 f64
+     * each ([marker, h00..h22, inliers, matches]) in the detector's pixel
+     * space; they are rescaled to `frame_width`/`frame_height` (the tracking
+     * process size). `timestamp` is the detector frame's capture time.
+     * @param {Float64Array} records
+     * @param {number} det_width
+     * @param {number} det_height
+     * @param {number} frame_width
+     * @param {number} frame_height
+     * @param {number} timestamp
+     */
+    apply_detections(records, det_width, det_height, frame_width, frame_height, timestamp) {
+        const ptr0 = passArrayF64ToWasm0(records, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.engine_apply_detections(this.__wbg_ptr, ptr0, len0, det_width, det_height, frame_width, frame_height, timestamp);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    clear_roi() {
+        wasm.engine_clear_roi(this.__wbg_ptr);
+    }
+    /**
      * Stateless one-shot detection (detectImage API): raw un-filtered pose,
      * zero velocities. Same result layout.
      * @param {Uint8Array} rgba
@@ -62,6 +215,28 @@ export class Engine {
         const ptr0 = passArray8ToWasm0(rgba, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.engine_detect_rgba(this.__wbg_ptr, ptr0, len0, width, height);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v2 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v2;
+    }
+    /**
+     * One-shot ROI detection on RGBA (detectImage path).
+     * @param {Uint8Array} rgba
+     * @param {number} width
+     * @param {number} height
+     * @param {number} full_width
+     * @param {number} full_height
+     * @param {number} out_width
+     * @param {number} out_height
+     * @returns {Float64Array}
+     */
+    detect_roi_rgba(rgba, width, height, full_width, full_height, out_width, out_height) {
+        const ptr0 = passArray8ToWasm0(rgba, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.engine_detect_roi_rgba(this.__wbg_ptr, ptr0, len0, width, height, full_width, full_height, out_width, out_height);
         if (ret[3]) {
             throw takeFromExternrefTable0(ret[2]);
         }
@@ -94,6 +269,17 @@ export class Engine {
     is_focal_locked() {
         const ret = wasm.engine_is_focal_locked(this.__wbg_ptr);
         return ret !== 0;
+    }
+    /**
+     * Markers the tracking scheduler wants an external detector to attempt
+     * on the frame just processed by `process_tracking_*`.
+     * @returns {Uint32Array}
+     */
+    last_detect_indices() {
+        const ret = wasm.engine_last_detect_indices(this.__wbg_ptr);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
     }
     /**
      * @returns {number}
@@ -254,6 +440,98 @@ export class Engine {
         return v2;
     }
     /**
+     * ROI digital-zoom frame from RGBA (fallback path).
+     * @param {Uint8Array} rgba
+     * @param {number} width
+     * @param {number} height
+     * @param {number} full_width
+     * @param {number} full_height
+     * @param {number} out_width
+     * @param {number} out_height
+     * @param {number} timestamp
+     * @returns {Float64Array}
+     */
+    process_roi_rgba(rgba, width, height, full_width, full_height, out_width, out_height, timestamp) {
+        const ptr0 = passArray8ToWasm0(rgba, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.engine_process_roi_rgba(this.__wbg_ptr, ptr0, len0, width, height, full_width, full_height, out_width, out_height, timestamp);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v2 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v2;
+    }
+    /**
+     * ROI digital-zoom frame from a VideoFrame Y plane. `out_width`/`out_height`
+     * are the processed ROI size; the full-frame homographies are returned.
+     * @param {Uint8Array} y
+     * @param {number} stride
+     * @param {number} width
+     * @param {number} height
+     * @param {number} full_width
+     * @param {number} full_height
+     * @param {number} out_width
+     * @param {number} out_height
+     * @param {number} timestamp
+     * @returns {Float64Array}
+     */
+    process_roi_yplane(y, stride, width, height, full_width, full_height, out_width, out_height, timestamp) {
+        const ptr0 = passArray8ToWasm0(y, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.engine_process_roi_yplane(this.__wbg_ptr, ptr0, len0, stride, width, height, full_width, full_height, out_width, out_height, timestamp);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v2 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v2;
+    }
+    /**
+     * Tracking-only frame for the two-worker architecture: no frame-feature
+     * extraction and no matching. Query `last_detect_indices` and hand those
+     * markers to a detector worker; apply its results with `apply_detections`.
+     * @param {Uint8Array} rgba
+     * @param {number} width
+     * @param {number} height
+     * @param {number} timestamp
+     * @returns {Float64Array}
+     */
+    process_tracking_rgba(rgba, width, height, timestamp) {
+        const ptr0 = passArray8ToWasm0(rgba, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.engine_process_tracking_rgba(this.__wbg_ptr, ptr0, len0, width, height, timestamp);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v2 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v2;
+    }
+    /**
+     * Tracking-only from a VideoFrame Y plane; `out_width`/`out_height` is
+     * the tracking process size. See [`process_tracking_rgba`](Self::process_tracking_rgba).
+     * @param {Uint8Array} y
+     * @param {number} stride
+     * @param {number} width
+     * @param {number} height
+     * @param {number} out_width
+     * @param {number} out_height
+     * @param {number} timestamp
+     * @returns {Float64Array}
+     */
+    process_tracking_yplane(y, stride, width, height, out_width, out_height, timestamp) {
+        const ptr0 = passArray8ToWasm0(y, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.engine_process_tracking_yplane(this.__wbg_ptr, ptr0, len0, stride, width, height, out_width, out_height, timestamp);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v2 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v2;
+    }
+    /**
      * Stateful processing straight from a camera VideoFrame's Y plane
      * (WebCodecs fast path): the luma plane IS the grayscale image. The
      * frame is area-downscaled in here to exactly (out_width, out_height),
@@ -285,10 +563,19 @@ export class Engine {
         wasm.engine_reset(this.__wbg_ptr);
     }
     /**
+     * Current ROI as [x, y, width, height], or an empty array.
+     * @returns {Float64Array}
+     */
+    roi() {
+        const ret = wasm.engine_roi(this.__wbg_ptr);
+        var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v1;
+    }
+    /**
      * Freeze the focal estimate at `ratio` (f / long side), e.g. from the
-     * camera's hardware intrinsics and current zoom. A finite `ratio > 0`
-     * locks; `ratio <= 0` resumes self-calibration. Non-finite input is
-     * ignored (NaN used to unlock accidentally, since `NaN > 0.0` is false).
+     * camera's hardware intrinsics and current zoom. Non-finite or
+     * non-positive values clear the lock and resume self-calibration.
      * @param {number} ratio
      */
     set_focal_ratio(ratio) {
@@ -318,6 +605,20 @@ export class Engine {
      */
     set_priority_attempts(n) {
         wasm.engine_set_priority_attempts(this.__wbg_ptr, n);
+    }
+    /**
+     * Enable ROI digital zoom. Coordinates are normalized to the full
+     * process frame. Homographies/poses remain in full-frame coordinates.
+     * @param {number} x
+     * @param {number} y
+     * @param {number} width
+     * @param {number} height
+     */
+    set_roi(x, y, width, height) {
+        const ret = wasm.engine_set_roi(this.__wbg_ptr, x, y, width, height);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
     }
 }
 if (Symbol.dispose) Engine.prototype[Symbol.dispose] = Engine.prototype.free;
@@ -367,6 +668,9 @@ function __wbg_get_imports() {
     };
 }
 
+const DetectorFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_detector_free(ptr, 1));
 const EngineFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_engine_free(ptr, 1));
