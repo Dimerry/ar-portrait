@@ -49,7 +49,7 @@ dependencies = [
 
 [[package]]
 name = "ar-portrait"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "anyhow",
  "argon2",
@@ -2248,7 +2248,7 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 
 [[package]]
 name = "tracear-core"
-version = "0.4.4-photon.1"
+version = "0.4.5-photon.1"
 dependencies = [
  "nalgebra",
 ]
