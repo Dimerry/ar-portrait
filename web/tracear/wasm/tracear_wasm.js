@@ -45,6 +45,90 @@ export class Detector {
         return v2;
     }
     /**
+     * Phase A of a split detection frame: extract features once. Pair with
+     * `detect_end` (external/GPU matches) or `detect_end_cpu`.
+     * @param {Uint8Array} rgba
+     * @param {number} width
+     * @param {number} height
+     * @param {Uint32Array} attempts
+     */
+    detect_begin_rgba(rgba, width, height, attempts) {
+        const ptr0 = passArray8ToWasm0(rgba, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArray32ToWasm0(attempts, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.detector_detect_begin_rgba(this.__wbg_ptr, ptr0, len0, width, height, ptr1, len1);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * @param {Uint8Array} rgba
+     * @param {number} width
+     * @param {number} height
+     * @param {number} out_width
+     * @param {number} out_height
+     * @param {Uint32Array} attempts
+     */
+    detect_begin_rgba_scaled(rgba, width, height, out_width, out_height, attempts) {
+        const ptr0 = passArray8ToWasm0(rgba, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArray32ToWasm0(attempts, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.detector_detect_begin_rgba_scaled(this.__wbg_ptr, ptr0, len0, width, height, out_width, out_height, ptr1, len1);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * @param {Uint8Array} y
+     * @param {number} stride
+     * @param {number} width
+     * @param {number} height
+     * @param {number} out_width
+     * @param {number} out_height
+     * @param {Uint32Array} attempts
+     */
+    detect_begin_yplane(y, stride, width, height, out_width, out_height, attempts) {
+        const ptr0 = passArray8ToWasm0(y, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArray32ToWasm0(attempts, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.detector_detect_begin_yplane(this.__wbg_ptr, ptr0, len0, stride, width, height, out_width, out_height, ptr1, len1);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Drop the pending detection half-frame (external matcher failed).
+     */
+    detect_cancel() {
+        wasm.detector_detect_cancel(this.__wbg_ptr);
+    }
+    /**
+     * Phase B with externally computed matches `[marker, query, train, distance]`.
+     * @param {Uint32Array} records
+     * @returns {Float64Array}
+     */
+    detect_end(records) {
+        const ptr0 = passArray32ToWasm0(records, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.detector_detect_end(this.__wbg_ptr, ptr0, len0);
+        var v2 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v2;
+    }
+    /**
+     * Phase B with in-engine matching (CPU fallback for the split path).
+     * @returns {Float64Array}
+     */
+    detect_end_cpu() {
+        const ret = wasm.detector_detect_end_cpu(this.__wbg_ptr);
+        var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v1;
+    }
+    /**
      * Detect the requested marker indices in an RGBA frame.
      * @param {Uint8Array} rgba
      * @param {number} width
@@ -115,17 +199,74 @@ export class Detector {
         return v3;
     }
     /**
+     * @returns {Float64Array}
+     */
+    detector_params() {
+        const ret = wasm.detector_detector_params(this.__wbg_ptr);
+        var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v1;
+    }
+    /**
      * @returns {number}
      */
     marker_count() {
         const ret = wasm.detector_marker_count(this.__wbg_ptr);
         return ret >>> 0;
     }
+    /**
+     * @param {number} index
+     * @returns {Uint32Array}
+     */
+    marker_descriptors(index) {
+        const ret = wasm.detector_marker_descriptors(this.__wbg_ptr, index);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * @param {number} index
+     * @returns {Float32Array}
+     */
+    marker_positions(index) {
+        const ret = wasm.detector_marker_positions(this.__wbg_ptr, index);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
     constructor() {
         const ret = wasm.detector_new();
         this.__wbg_ptr = ret;
         DetectorFinalization.register(this, this.__wbg_ptr, this);
         return this;
+    }
+    /**
+     * @returns {Uint32Array}
+     */
+    pending_attempts() {
+        const ret = wasm.detector_pending_attempts(this.__wbg_ptr);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * Descriptors of the pending detection frame, 8 u32 words each.
+     * @returns {Uint32Array}
+     */
+    pending_descriptors() {
+        const ret = wasm.detector_pending_descriptors(this.__wbg_ptr);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * @returns {Uint32Array}
+     */
+    pending_train_counts() {
+        const ret = wasm.detector_pending_train_counts(this.__wbg_ptr);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
     }
 }
 if (Symbol.dispose) Detector.prototype[Symbol.dispose] = Detector.prototype.free;

@@ -5,13 +5,29 @@
  * frame plus the marker indices its scheduler picked; this worker runs
  * feature extraction + matching + RANSAC and returns raw detections. It never
  * tracks, filters, or arbitrates duplicates.
+ *
+ * Matching runs on WebGPU when available (the same WGSL kernel as the
+ * single-worker path); `detect_begin_*` extracts features once, the GPU
+ * matcher produces candidate matches, and `detect_end` runs the RANSAC tail
+ * in wasm. Any GPU failure falls back to the CPU path for that frame and all
+ * following frames.
  */
 import init, { Detector } from "./wasm/tracear_wasm.js";
+import { GpuMatcher } from "./gpu-matcher.js";
 const post = (msg, transfer = []) => self.postMessage(msg, transfer);
 let detector = null;
+let gpu = null;
 let ready = false;
 let busy = false;
 let pending = null;
+/** Adapter from the stateless Detector to the shared GPU matcher. */
+const detectorSource = {
+    pendingAttempts: () => detector.pending_attempts(),
+    pendingDescriptors: () => detector.pending_descriptors(),
+    markerDescriptors: (i) => detector.marker_descriptors(i),
+    markerPositions: (i) => detector.marker_positions(i),
+    detectorParams: () => detector.detector_params(),
+};
 function closePending(msg) {
     if (!msg)
         return;
@@ -21,6 +37,44 @@ function closePending(msg) {
     catch {
         /* already closed */
     }
+}
+/** Drop the GPU matcher after a failure and stay on the wasm path. */
+function disableGpu(error) {
+    gpu?.destroy();
+    gpu = null;
+    detector?.detect_cancel();
+    post({
+        type: "gpuFallback",
+        message: error instanceof Error ? error.message : String(error),
+    });
+}
+async function detectY(y, stride, width, height, outWidth, outHeight, attempts) {
+    const matcher = gpu;
+    if (matcher) {
+        try {
+            detector.detect_begin_yplane(y, stride, width, height, outWidth, outHeight, attempts);
+            const records = await matcher.match(detectorSource);
+            return detector.detect_end(records);
+        }
+        catch (e) {
+            disableGpu(e);
+        }
+    }
+    return detector.detect_yplane(y, stride, width, height, outWidth, outHeight, attempts);
+}
+async function detectRgba(rgba, width, height, outWidth, outHeight, attempts) {
+    const matcher = gpu;
+    if (matcher) {
+        try {
+            detector.detect_begin_rgba_scaled(rgba, width, height, outWidth, outHeight, attempts);
+            const records = await matcher.match(detectorSource);
+            return detector.detect_end(records);
+        }
+        catch (e) {
+            disableGpu(e);
+        }
+    }
+    return detector.detect_rgba_scaled(rgba, width, height, outWidth, outHeight, attempts);
 }
 async function run(msg) {
     busy = true;
@@ -52,10 +106,10 @@ async function run(msg) {
             const layout = await frame.copyTo(buf, { rect });
             frame.close();
             const y = buf.subarray(layout[0].offset);
-            records = detector.detect_yplane(y, layout[0].stride, rect.width, rect.height, msg.outWidth, msg.outHeight, msg.attempts);
+            records = await detectY(y, layout[0].stride, rect.width, rect.height, msg.outWidth, msg.outHeight, msg.attempts);
         }
         else if (msg.buf) {
-            records = detector.detect_rgba_scaled(new Uint8Array(msg.buf), msg.width ?? 0, msg.height ?? 0, msg.outWidth, msg.outHeight, msg.attempts);
+            records = await detectRgba(new Uint8Array(msg.buf), msg.width ?? 0, msg.height ?? 0, msg.outWidth, msg.outHeight, msg.attempts);
         }
         else {
             throw new Error("detection worker got a frame with no pixels");
@@ -97,8 +151,15 @@ self.onmessage = async (ev) => {
             for (const marker of msg.markers) {
                 detector.add_markers(new Uint8Array(marker));
             }
+            if (msg.preferGpu !== false) {
+                gpu = await GpuMatcher.create((message) => {
+                    if (gpu)
+                        gpu = null;
+                    post({ type: "gpuFallback", message });
+                });
+            }
             ready = true;
-            post({ type: "ready" });
+            post({ type: "ready", gpu: !!gpu });
         }
         catch (e) {
             post({ type: "error", message: e instanceof Error ? e.message : String(e) });

@@ -498,6 +498,15 @@ pub struct Pipeline {
     pub last_detect_indices: Vec<usize>,
     /// Frame split across `process_begin` / `process_end` (external matching).
     pending: Option<PendingFrame>,
+    /// Stateless detection split across `detect_begin` / `detect_end`
+    /// (external matching in the detection worker).
+    detect_pending: Option<DetectPending>,
+}
+
+/// Half of a stateless detection frame: features plus the requested markers.
+struct DetectPending {
+    feats: FrameFeatures,
+    attempts: Vec<usize>,
 }
 
 impl Pipeline {
@@ -517,6 +526,7 @@ impl Pipeline {
             frame_index: 0,
             last_detect_indices: Vec::new(),
             pending: None,
+            detect_pending: None,
         }
     }
 
@@ -555,6 +565,7 @@ impl Pipeline {
         self.priority_cursor = 0;
         self.frame_index = 0;
         self.pending = None;
+        self.detect_pending = None;
     }
 
     /// Access to the frame features of the pending half-frame, if any.
@@ -720,6 +731,90 @@ impl Pipeline {
         for &i in attempts {
             let Some(marker) = self.markers.get(i) else { continue };
             if let Some(d) = detect_marker_in(marker, &feats, &self.detector_config) {
+                out.push(DetectionRecord {
+                    marker: i as u32,
+                    homography: d.homography,
+                    inliers: d.inliers as u32,
+                    matches: d.matches as u32,
+                });
+            }
+        }
+        out
+    }
+
+    /// Phase A of a stateless detection frame: extract features once and keep
+    /// them for an external matcher. Pair with `detect_end` (external matches)
+    /// or `detect_end_cpu` (in-engine matching). Mirrors `detect_frame`, but
+    /// splits feature extraction from the matching/RANSAC tail.
+    pub fn detect_begin(&mut self, frame: &GrayImage, attempts: &[usize]) {
+        if attempts.is_empty() {
+            self.detect_pending = None;
+            return;
+        }
+        let feats = extract_frame_features(frame, &self.detector_config);
+        self.detect_pending = Some(DetectPending { feats, attempts: attempts.to_vec() });
+    }
+
+    /// Drop the pending detection half-frame (external matcher failed).
+    pub fn detect_cancel(&mut self) {
+        self.detect_pending = None;
+    }
+
+    /// Frame features of the pending detection half, if any.
+    pub fn detect_pending_features(&self) -> Option<&FrameFeatures> {
+        self.detect_pending.as_ref().map(|p| &p.feats)
+    }
+
+    /// Marker indices requested in the pending detection half.
+    pub fn detect_pending_attempts(&self) -> &[usize] {
+        self.detect_pending.as_ref().map(|p| p.attempts.as_slice()).unwrap_or(&[])
+    }
+
+    /// Phase B with externally computed candidate matches (e.g. GPU).
+    /// Records are untrusted: out-of-range indices are ignored.
+    pub fn detect_end(&mut self, records: &[MatchRecord]) -> Vec<DetectionRecord> {
+        let Some(p) = self.detect_pending.take() else { return Vec::new() };
+        let mut per_marker: Vec<Vec<Match>> =
+            (0..self.markers.len()).map(|_| Vec::new()).collect();
+        let n_queries = p.feats.positions.len();
+        for r in records {
+            let Some(marker) = self.markers.get(r.marker as usize) else { continue };
+            if r.query as usize >= n_queries || r.train as usize >= marker.descriptors.len() {
+                continue;
+            }
+            per_marker[r.marker as usize].push(Match {
+                query: r.query,
+                train: r.train,
+                distance: r.distance,
+            });
+        }
+        let mut out = Vec::new();
+        for &i in &p.attempts {
+            let Some(marker) = self.markers.get(i) else { continue };
+            if let Some(d) = detect_marker_from_candidates(
+                marker,
+                &p.feats,
+                &per_marker[i],
+                &self.detector_config,
+            ) {
+                out.push(DetectionRecord {
+                    marker: i as u32,
+                    homography: d.homography,
+                    inliers: d.inliers as u32,
+                    matches: d.matches as u32,
+                });
+            }
+        }
+        out
+    }
+
+    /// Phase B with in-engine matching (CPU fallback for the split path).
+    pub fn detect_end_cpu(&mut self) -> Vec<DetectionRecord> {
+        let Some(p) = self.detect_pending.take() else { return Vec::new() };
+        let mut out = Vec::new();
+        for &i in &p.attempts {
+            let Some(marker) = self.markers.get(i) else { continue };
+            if let Some(d) = detect_marker_in(marker, &p.feats, &self.detector_config) {
                 out.push(DetectionRecord {
                     marker: i as u32,
                     homography: d.homography,

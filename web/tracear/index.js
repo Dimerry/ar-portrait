@@ -189,6 +189,9 @@ export class Tracear {
                 this.gpuBackend = false;
                 this.emitter.emit("gpuFallback", { message: ev.data.message });
             }
+            else if (ev.data.type === "backend") {
+                this.gpuBackend = ev.data.gpu;
+            }
             else if (ev.data.type === "workerMode") {
                 this.workerModeValue = ev.data.mode;
             }
