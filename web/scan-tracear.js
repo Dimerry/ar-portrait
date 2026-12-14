@@ -212,10 +212,28 @@
     }, OVERLAY_COAST_MS);
   }
 
+  // 引擎状态：实际匹配后端（webgpu/wasm）与 worker 布局（single/dual）。
+  function engineTag() {
+    var t = state && state.tracker;
+    if (!t) return '';
+    try { return t.backend + '/' + t.workerMode; } catch (e) { return ''; }
+  }
+
+  function refreshEngineTag() {
+    if (!state) return;
+    var tag = engineTag();
+    if (tag === state.engineTag) return;
+    state.engineTag = tag;
+    syncStatus();
+  }
+
   function syncStatus() {
     if (!state) return;
     var n = state.lockedCount;
-    setArStatus(n > 0 ? 'TraceAR · 已锁定 ' + n + ' 个目标' : 'TraceAR · 搜索中');
+    var tag = engineTag();
+    state.engineTag = tag;
+    setArStatus((n > 0 ? 'TraceAR · 已锁定 ' + n + ' 个目标' : 'TraceAR · 搜索中') +
+      (tag ? ' · ' + tag : ''));
     if (n === 0) setStatus('将画面对准作品…');
   }
 
@@ -248,7 +266,7 @@
     if (camera) camera.style.display = 'none';
     var s = {
       container: container, raw: raw, compiled: [],
-      tracker: null, slots: null, locked: false, disposed: false, lockedCount: 0
+      tracker: null, slots: null, locked: false, disposed: false, lockedCount: 0, engineTag: ''
     };
     state = s;
     s.slots = {};
@@ -326,6 +344,9 @@
         targets: compiled.map(function (c) { return c.data; }),
         targetWidthsMeters: compiled.map(function () { return 1; }),
         maxTracked: 6,
+        // 双 worker：检测在独立 worker，配合 SDK 默认的 preferGpu=true，
+        // 检测侧会使用 WebGPU（无 adapter 时自动回退 wasm）。
+        dualWorker: true,
         lostAfterMisses: 12,
         videoConstraints: {
           facingMode: { ideal: 'environment' },
@@ -389,6 +410,7 @@
         }
         applyOverlayQuad(e, slot);
         armOverlayCoast(slot);
+        refreshEngineTag();
       });
       tracker.on('error', function (e) {
         if (state !== s) return;
@@ -405,6 +427,9 @@
       compiled.forEach(function (c) { c.data = null; });
       setStatus('将画面对准作品…');
       setArStatus('TraceAR · 搜索中');
+      // 检测 worker / GPU 状态是异步就绪的，稍后刷新一次状态行。
+      setTimeout(function () { if (state === s) refreshEngineTag(); }, 600);
+      setTimeout(function () { if (state === s) refreshEngineTag(); }, 1800);
     })().catch(function (e) {
       if (state === s) {
         console.error('TraceAR scan failed', e);
